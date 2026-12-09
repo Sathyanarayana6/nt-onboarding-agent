@@ -77,11 +77,20 @@ def _clean_op(op: dict[str, Any], target_field: dict[str, Any]) -> dict[str, Any
     if extra := params.keys() - required - optional:
         raise MappingInvalid(f"op {name} has unknown params {sorted(extra)}")
     if name == "lookup":
+        allowed = target_field.get("values")
+        if not allowed:
+            # Lookups translate codes into a fixed vocabulary. On a free field (currency,
+            # security_id, ...) a lookup could quietly "correct" bad source values, hiding
+            # them from validation, and the approved mapping would keep doing it for every
+            # later file with this layout.
+            raise MappingInvalid(
+                f"{target_field['name']}: lookup is only allowed on fields with a fixed list "
+                "of values; map other fields as-is and let validation flag bad values"
+            )
         table = params["table"]
         if isinstance(table, list):  # LLM form: [{from, to}] -> stored form: {from: to}
             table = {str(p["from"]): str(p["to"]) for p in table}
-        allowed = target_field.get("values")
-        if allowed and (bad := set(table.values()) - set(allowed)):
+        if bad := set(table.values()) - set(allowed):
             raise MappingInvalid(f"lookup maps to values outside {allowed}: {sorted(bad)}")
         params["table"] = table
     if name == "split":

@@ -24,3 +24,6 @@ backend/eval/reports/
 Thumbs.db
 .vscode/
 .idea/
+
+# local eval reports (may contain model output)
+eval-*.json

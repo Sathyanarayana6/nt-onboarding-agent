@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from onboarding.domain.scoring.scorer import Flag, low_confidence_fields, score
+from onboarding.domain.scoring.scorer import Flag, score
 from onboarding.domain.transform.engine import RawRow, transform_rows
 from onboarding.domain.validation.rules import validate
 
@@ -24,10 +24,9 @@ class StagedRow:
 def stage(body: dict[str, Any], rows: list[RawRow], target: dict[str, Any]) -> list[StagedRow]:
     transformed = transform_rows(body, rows)
     findings = validate(transformed, target)
-    low = low_confidence_fields(body)
     out = []
     for t, fs in zip(transformed, findings, strict=True):
-        s = score(fs, low)
+        s = score(fs)
         out.append(StagedRow(t.row_no, t.data, s.flag, s.reasons))
     return out
 

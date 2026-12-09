@@ -1,10 +1,12 @@
 """Confidence scorer: turns validation findings into one flag per row, with reasons.
 
 ERROR  a hard rule failed; the row cannot be exported until an analyst corrects it.
-WARN   the row is plausible but needs a look (unusual value, or a low-confidence mapping).
+WARN   the row is plausible but needs a look (an unusual value).
 OK     nothing to review.
 
 The reasons list is what the reviewer sees, so each one names the rule and the problem.
+Mapping confidence is not scored per row: a low-confidence field is a warning on the mapping,
+settled once when a person approves it, not a flag on every row of every file.
 """
 
 from __future__ import annotations
@@ -29,9 +31,8 @@ def low_confidence_fields(body: dict[str, Any]) -> list[str]:
     return sorted(n for n, s in body.items() if float(s.get("confidence", 1.0)) < LOW_CONFIDENCE)
 
 
-def score(findings: list[Finding], low_conf: list[str] | None = None) -> Score:
+def score(findings: list[Finding]) -> Score:
     reasons = [f.reason() for f in findings]
-    reasons += [f"mapping: low confidence for {name}" for name in low_conf or []]
     if any(f.severity == "ERROR" for f in findings):
         return Score("ERROR", reasons)
     if reasons:

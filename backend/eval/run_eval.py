@@ -32,6 +32,7 @@ from onboarding.domain.mapping import masking, prompt
 from onboarding.domain.mapping.spec import MappingInvalid, llm_output_schema, normalize
 from onboarding.domain.mapping.target import load_target
 from onboarding.domain.profiling.profiler import profile, read_table
+from onboarding.domain.scoring.scorer import low_confidence_fields
 from onboarding.domain.staging import StagedRow, counts, stage
 from onboarding.ports.llm import LLMError, LLMPort
 from onboarding.settings import get_settings
@@ -86,6 +87,8 @@ class Report:
     caught: int = 0
     missed: list[str] = field(default_factory=list)
     false_alarms: list[str] = field(default_factory=list)
+    low_confidence: dict[str, float] = field(default_factory=dict)
+    mapping: dict[str, Any] = field(default_factory=dict)
 
     @property
     def micro_f1(self) -> float:
@@ -99,6 +102,10 @@ class Report:
     @property
     def error_recall(self) -> float:
         return self.caught / self.planted if self.planted else 1.0
+
+    @property
+    def warn_share(self) -> float:
+        return self.flags.get("WARN", 0) / self.rows if self.rows else 0.0
 
     @property
     def min_f1(self) -> float:
@@ -170,6 +177,8 @@ def evaluate(custodian: str, llm: LLMPort, data: Path) -> Report:
     }
     r = Report(custodian, mapping_ok=True, fields=score_fields(rows, expected, target))
     r.flags = counts(rows)
+    r.mapping = body
+    r.low_confidence = {n: body[n]["confidence"] for n in low_confidence_fields(body)}
     r.rows = len(rows)
     r.planted = len(planted)
     for row, exp in zip(rows, expected, strict=True):
@@ -194,22 +203,28 @@ def build_llm(name: str) -> LLMPort:
     return FakeLLM()
 
 
-def print_report(reports: list[Report], llm: LLMPort) -> None:
-    print(f"Eval on golden set  (llm: {llm.model})")
-    print(
-        f"Targets: every field F1 >= {TARGET_F1:.2f}, planted errors caught by the right rule "
-        f">= {TARGET_ERROR_RECALL:.0%}, false alarms <= {MAX_FALSE_ALARM_RATE:.0%} of clean rows"
-    )
+def _as_json(r: Report) -> dict[str, Any]:
+    return {**asdict(r), "micro_f1": r.micro_f1, "min_f1": r.min_f1,
+            "error_recall": r.error_recall, "false_alarm_rate": r.false_alarm_rate,
+            "warn_share": r.warn_share, "passed": r.passed(),
+            "fields": {k: {"precision": s.precision, "recall": s.recall, "f1": s.f1}
+                       for k, s in r.fields.items()}}  # fmt: skip
+
+
+def print_report(reports: list[Report]) -> None:
     for r in reports:
         print(f"\n== {r.custodian} ==")
         if not r.mapping_ok:
-            print(f"  mapping FAILED: {r.mapping_error}")
+            print(f"  mapping REJECTED: {r.mapping_error}")
             continue
         print(f"  {'field':<18}{'precision':>10}{'recall':>8}{'F1':>7}")
         for name, s in r.fields.items():
             print(f"  {name:<18}{s.precision:>10.3f}{s.recall:>8.3f}{s.f1:>7.3f}")
         print(f"  lowest field F1   {r.min_f1:.3f}   (micro F1 {r.micro_f1:.3f})")
-        print(f"  flags             {r.flags}")
+        print(f"  flags             {r.flags}   (WARN share {r.warn_share:.1%})")
+        if r.low_confidence:
+            low = ", ".join(f"{n} {c:.2f}" for n, c in r.low_confidence.items())
+            print(f"  low confidence    {low}  (shown to the approver, not flagged per row)")
         print(f"  planted errors    {r.caught}/{r.planted} caught ({r.error_recall:.0%})")
         for m in r.missed:
             print(f"    missed: {m}")
@@ -219,14 +234,25 @@ def print_report(reports: list[Report], llm: LLMPort) -> None:
         )
         for fa in r.false_alarms[:5]:
             print(f"    {fa}")
-    verdict = "PASS" if all(r.passed() for r in reports) else "FAIL"
-    print(f"\nOverall: {verdict}")
+
+
+def print_summary(runs: list[list[Report]]) -> None:
+    print(f"\nSummary over {len(runs)} run(s): passed runs, then worst value across runs")
+    print(f"  {'custodian':<14}{'passed':>8}{'min F1':>8}{'caught':>8}{'false':>8}{'WARN':>8}")
+    for i, c in enumerate(FILES):
+        rs = [run[i] for run in runs]
+        print(
+            f"  {c:<14}{sum(r.passed() for r in rs):>5}/{len(rs):<2}"
+            f"{min(r.min_f1 for r in rs):>8.3f}{min(r.error_recall for r in rs):>8.0%}"
+            f"{max(r.false_alarm_rate for r in rs):>8.1%}{max(r.warn_share for r in rs):>8.1%}"
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--llm", choices=["fake", "anthropic"], default="fake")
-    ap.add_argument("--check", action="store_true", help="exit 1 if any target is missed")
+    ap.add_argument("--runs", type=int, default=1, help="repeat the whole eval; gate on the worst")
+    ap.add_argument("--check", action="store_true", help="exit 1 if any run misses a target")
     ap.add_argument("--json", type=Path, help="also write the report as JSON")
     ap.add_argument("--data", type=Path, default=DATA, help="synthetic data folder")
     args = ap.parse_args(argv)
@@ -234,20 +260,26 @@ def main(argv: list[str] | None = None) -> int:
         sys.exit(f"No golden data in {args.data}. Run data/synthetic/generate.py first.")
 
     llm = build_llm(args.llm)
-    reports = [evaluate(c, llm, args.data) for c in FILES]
-    print_report(reports, llm)
+    print(f"Eval on golden set  (llm: {llm.model}, prompt: {prompt.PROMPT_VERSION})")
+    print(
+        f"Targets: every field F1 >= {TARGET_F1:.2f}, planted errors caught by the right rule "
+        f">= {TARGET_ERROR_RECALL:.0%}, false alarms <= {MAX_FALSE_ALARM_RATE:.0%} of clean rows"
+    )
+    runs: list[list[Report]] = []
+    for n in range(max(1, args.runs)):
+        reports = [evaluate(c, llm, args.data) for c in FILES]
+        runs.append(reports)
+        if args.runs > 1:
+            print(f"\n######## run {n + 1} of {args.runs}")
+        print_report(reports)
+    print_summary(runs)
+    ok = all(r.passed() for run in runs for r in run)
+    print(f"\nOverall: {'PASS' if ok else 'FAIL'}")
     if args.json:
-        out = [
-            {**asdict(r), "micro_f1": r.micro_f1, "min_f1": r.min_f1,
-             "error_recall": r.error_recall, "false_alarm_rate": r.false_alarm_rate,
-             "passed": r.passed(), "fields": {k: {"precision": s.precision, "recall": s.recall,
-             "f1": s.f1} for k, s in r.fields.items()}}
-            for r in reports
-        ]  # fmt: skip
-        args.json.write_text(json.dumps({"model": llm.model, "reports": out}, indent=2))
-    if args.check and not all(r.passed() for r in reports):
-        return 1
-    return 0
+        args.json.write_text(json.dumps(
+            {"model": llm.model, "prompt_version": prompt.PROMPT_VERSION,
+             "runs": [[_as_json(r) for r in run] for run in runs]}, indent=2))  # fmt: skip
+    return 1 if args.check and not ok else 0
 
 
 if __name__ == "__main__":

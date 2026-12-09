@@ -144,3 +144,27 @@ def test_anthropic_adapter_parses_and_handles_refusal() -> None:
         llm.propose_mapping({"system": "s", "user": "u"}, {})
     with pytest.raises(LLMError, match="circuit open"):
         llm.propose_mapping({"system": "s", "user": "u"}, {})
+
+
+def test_lookup_that_corrects_data_is_rejected() -> None:
+    """Regression from a real Claude run: it mapped currency with a lookup USX -> USD.
+
+    That would hide the bad value from validation, and the approved mapping would keep
+    rewriting it in every later file with the same layout. Lookups are only for code fields.
+    """
+    p, _ = _profile("custodian_a")
+    target = load_target()
+    reply = FakeLLM().propose_mapping(
+        prompt.build(masking.mask_profile(p), target), llm_output_schema(target)
+    )
+    for f in reply["fields"]:
+        if f["target"] == "currency":
+            f["ops"] = [{"op": "lookup", "table": [{"from": "USD", "to": "USD"},
+                                                   {"from": "USX", "to": "USD"}]}]  # fmt: skip
+    with pytest.raises(MappingInvalid, match="lookup is only allowed"):
+        normalize(reply, p, target)
+
+
+def test_prompt_forbids_correcting_values() -> None:
+    assert prompt.PROMPT_VERSION == "map-v2"
+    assert "Never correct, replace or guess data" in prompt.SYSTEM

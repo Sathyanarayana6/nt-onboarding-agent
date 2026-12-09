@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -12,7 +13,7 @@ import pytest
 from onboarding.adapters.llm_fake import DEFAULT_RESPONSES, FakeLLM
 from onboarding.domain.mapping.target import load_target
 from onboarding.domain.scoring.scorer import low_confidence_fields, score
-from onboarding.domain.staging import stage
+from onboarding.domain.staging import StagedRow, stage
 from onboarding.domain.transform.engine import TransformedRow, transform_rows
 from onboarding.domain.validation import rules
 
@@ -120,7 +121,6 @@ def test_scorer_flag_precedence_and_reasons() -> None:
     assert score([warn]).flag == "WARN"
     s = score([warn, err])
     assert s.flag == "ERROR" and s.reasons[1] == "currency: 'USX' is not an ISO 4217 code"
-    assert score([], ["price"]).reasons == ["mapping: low confidence for price"]
 
 
 def test_low_confidence_fields() -> None:
@@ -128,12 +128,13 @@ def test_low_confidence_fields() -> None:
     assert low_confidence_fields(body) == ["b"]
 
 
-def test_stage_marks_every_row_for_review_when_mapping_is_unsure() -> None:
+def test_low_mapping_confidence_does_not_flag_rows() -> None:
+    """Confidence is settled once at mapping approval, not stamped on every row."""
     body = {f["name"]: {"source": f["name"], "ops": [], "confidence": 0.95}
             for f in load_target()["fields"]}  # fmt: skip
     body["price"]["confidence"] = 0.5
     (staged,) = stage(body, [dict(GOOD)], load_target())
-    assert staged.flag == "WARN" and staged.reasons == ["mapping: low confidence for price"]
+    assert staged.flag == "OK" and staged.reasons == []
 
 
 # ---------- eval harness ----------
@@ -190,13 +191,21 @@ def test_eval_fails_when_one_field_is_partly_wrong() -> None:
 
 
 @needs_data
-def test_errors_flagged_for_the_wrong_reason_are_not_caught() -> None:
+def test_errors_flagged_for_the_wrong_reason_are_not_caught(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rows still flagged ERROR, but not by the currency rule: they must not count as caught."""
     ev = _load_eval()
-    replies: dict[str, Any] = json.loads(DEFAULT_RESPONSES.read_text(encoding="utf-8"))
-    for reply in replies.values():
-        for f in reply["fields"]:
-            if f["target"] == "currency":  # USX now fails in the lookup, not the currency rule
-                f["ops"] = [{"op": "lookup", "table": [{"from": "USD", "to": "USD"}]}]
-    r = ev.evaluate("custodian_a", FakeLLM(responses=replies), OUT)
+    real_stage = ev.stage
+
+    def relabel(*args: Any) -> list[StagedRow]:
+        return [
+            replace(r, reasons=["type: relabelled"]) if any(
+                x.startswith("currency: ") for x in r.reasons) else r
+            for r in real_stage(*args)
+        ]  # fmt: skip
+
+    monkeypatch.setattr(ev, "stage", relabel)
+    r = ev.evaluate("custodian_a", FakeLLM(), OUT)
     assert r.flags["ERROR"] == 12  # every planted row is still flagged ...
     assert r.caught == 9  # ... but the 3 currency rows were flagged by the wrong rule

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-PROMPT_VERSION = "map-v1"
+PROMPT_VERSION = "map-v2"
 
 SYSTEM = """You map columns from a custodian's transaction file to a standard transaction schema.
 
@@ -20,7 +20,11 @@ For every target field, return exactly one entry:
   strptime format; lookup to translate source codes to the target's allowed values (cover every
   code listed); to_decimal with the file's decimal separator; abs when amounts are signed but the
   target says positive; split to take one part of a combined column; constant for fixed values,
-  such as an identifier type implied by the column name.
+  such as an identifier type implied by the column name. Use lookup only for target fields that
+  list allowed values.
+- Map values as they are. Never correct, replace or guess data: if a sample value looks wrong
+  (an unknown currency, a bad identifier), map the column normally and mention it in the
+  rationale. Validation flags those rows for an analyst. A mapping that hides bad values is wrong.
 - confidence: 0.0 to 1.0, your honest estimate that this entry is right.
 - rationale: one short sentence.
 List source columns you did not use in unmapped_source_columns. Do not invent columns."""
