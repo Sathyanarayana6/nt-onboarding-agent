@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import Connection
 
-from onboarding.adapters import audit_repo, queue_pg
+from onboarding.adapters import audit_repo, queue_pg, staging_repo
 from onboarding.api.auth import Perm, Role, User, issue_dev_token, require
 from onboarding.api.deps import blobs, db
 from onboarding.domain.audit.chain import verify_chain
 from onboarding.domain.ingestion.sniff import RejectedFile
 from onboarding.ports.blob import BlobStore
-from onboarding.services import cases
+from onboarding.services import cases, mappings
 from onboarding.settings import get_settings
 
 router = APIRouter(prefix="/api/v1")
@@ -112,6 +112,32 @@ def get_mapping(
         return cases.get_mapping(conn, file_id)
     except cases.NotFound as e:
         raise HTTPException(404, str(e)) from e
+
+
+@router.post("/mappings/{mapping_id}/approve")
+def approve_mapping(
+    mapping_id: str, conn: Conn, user: Annotated[User, Depends(require(Perm.APPROVE_MAPPING))]
+) -> dict[str, object]:
+    try:
+        return mappings.approve(conn, mapping_id, user.id)
+    except cases.NotFound as e:
+        raise HTTPException(404, str(e)) from e
+    except cases.Conflict as e:
+        raise HTTPException(409, str(e)) from e
+    except mappings.SameActor as e:
+        raise HTTPException(403, str(e)) from e
+
+
+@router.get("/files/{file_id}/rows")
+def list_rows(
+    file_id: str,
+    conn: Conn,
+    _: Annotated[User, Depends(require(Perm.READ))],
+    flag: Literal["OK", "WARN", "ERROR"] | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[dict[str, Any]]:
+    return staging_repo.list_rows(conn, file_id, flag, limit, offset)
 
 
 @router.get("/audit")

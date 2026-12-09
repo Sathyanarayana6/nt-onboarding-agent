@@ -28,3 +28,17 @@ cd frontend && npm run dev
 cd backend && uv run ruff check . && uv run mypy && uv run lint-imports && uv run pytest
 cd frontend && npm run lint && npm run build
 ```
+
+## Evaluation
+
+The eval harness runs the whole mapping, transform and validation path on the synthetic golden set and reports per-field precision, recall and F1, plus how many planted errors were flagged.
+
+```bash
+cd backend
+uv run python ../data/synthetic/generate.py     # once: creates the files and the golden set
+uv run python eval/run_eval.py                  # fake LLM: replays the golden mappings
+uv run python eval/run_eval.py --llm anthropic  # real Claude call (set ONB_ANTHROPIC_API_KEY in .env)
+uv run python eval/run_eval.py --check          # exits 1 below target; CI runs this
+```
+
+Targets: field F1 at least 0.95, and at least 95% of planted errors flagged. With the fake LLM the mapping is known to be correct, so that run measures the transform engine and the validation rules only (current result: F1 1.000, 36 of 36 planted errors caught, no false alarms). The `--llm anthropic` run is the one that measures the model.

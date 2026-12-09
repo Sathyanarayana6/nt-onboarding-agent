@@ -158,7 +158,13 @@ def test_mapping_reuse_and_llm_fallback(
     while run_once(engine, deps):
         pass
     assert spy.calls == 0
-    assert client.get(f"/api/v1/files/{second}", headers=h).json()["status"] == "MAPPING_APPROVED"
+    f2 = client.get(f"/api/v1/files/{second}", headers=h).json()
+    assert [(j["step"], j["status"], j["last_error"]) for j in f2["jobs"]] == [
+        ("profile", "DONE", None),
+        ("map", "DONE", None),
+        ("transform", "DONE", None),
+    ]
+    assert f2["status"] == "IN_REVIEW"
 
     # LLM down: file goes to manual mapping, job still completes
     down = PipelineDeps(blobs=store, raw_container="raw", llm=FakeLLM(fail_times=99))
@@ -168,3 +174,58 @@ def test_mapping_reuse_and_llm_fallback(
     f = client.get(f"/api/v1/files/{third}", headers=h).json()
     assert f["status"] == "NEEDS_MANUAL_MAPPING"
     assert {j["status"] for j in f["jobs"]} == {"DONE"}
+
+
+def test_approve_transform_and_review_rows(
+    client: TestClient, engine: Engine, store: MemoryBlobStore
+) -> None:
+    ops = token(client, "olivia", "ClientOps")
+    case_id = _new_case(client, ops)
+    file_id = _upload(client, ops, case_id, "custodian_c_txns.xlsx")
+    deps = PipelineDeps(blobs=store, raw_container="raw", llm=FakeLLM())
+    while run_once(engine, deps):
+        pass
+    mapping_id = client.get(f"/api/v1/files/{file_id}/mapping", headers=ops).json()["id"]
+
+    # Client Ops cannot approve; the person who last proposed a mapping cannot approve it either
+    assert client.post(f"/api/v1/mappings/{mapping_id}/approve", headers=ops).status_code == 403
+    with engine.begin() as c:
+        c.execute(text("UPDATE mapping SET proposed_by='lena' WHERE id = CAST(:m AS uuid)"),
+                  {"m": mapping_id})  # fmt: skip
+    lena = token(client, "lena", "Analyst")
+    r = client.post(f"/api/v1/mappings/{mapping_id}/approve", headers=lena)
+    assert r.status_code == 403 and "another person" in r.json()["detail"]
+
+    ana = token(client, "ana", "Analyst")
+    r = client.post(f"/api/v1/mappings/{mapping_id}/approve", headers=ana)
+    assert r.status_code == 200 and r.json()["files_queued"] == [file_id]
+    assert client.post(f"/api/v1/mappings/{mapping_id}/approve", headers=ana).status_code == 409
+
+    while run_once(engine, deps):
+        pass
+    f = client.get(f"/api/v1/files/{file_id}", headers=ops).json()
+    assert f["status"] == "IN_REVIEW", f["jobs"]
+
+    errors = client.get(f"/api/v1/files/{file_id}/rows?flag=ERROR&limit=500", headers=ops).json()
+    assert len(errors) == 12 and all(e["reasons"] for e in errors)
+    everything = client.get(f"/api/v1/files/{file_id}/rows?limit=500", headers=ops).json()
+    assert len(everything) == 400
+    first = everything[0]
+    assert first["row_no"] == 1 and first["data"]["security_id_type"] == "CUSIP"
+
+    # re-running the transform replaces the staged rows instead of duplicating them
+    with engine.begin() as c:
+        queue_pg.enqueue(c, file_id, "transform")
+    while run_once(engine, deps):
+        pass
+    with engine.begin() as c:
+        n = c.execute(text("SELECT count(*) FROM staged_row WHERE file_id = CAST(:f AS uuid)"),
+                      {"f": file_id}).scalar_one()  # fmt: skip
+    assert n == 400
+
+    audit = client.get(f"/api/v1/audit?case_id={case_id}", headers=token(client, "a", "Auditor"))
+    actions = [e["action"] for e in audit.json()["events"]]
+    assert actions[-3:] == ["MAPPING_APPROVED", "TRANSFORM_COMPLETED", "TRANSFORM_COMPLETED"]
+    done = audit.json()["events"][-1]["payload"]
+    assert (done["ok"], done["warn"], done["error"]) == (388, 0, 12)
+    assert audit.json()["chain_broken_at"] is None

@@ -9,11 +9,12 @@ from typing import Any
 
 from sqlalchemy import Connection, text
 
-from onboarding.adapters import audit_repo, queue_pg
+from onboarding.adapters import audit_repo, queue_pg, staging_repo
 from onboarding.domain.mapping import masking, prompt
 from onboarding.domain.mapping.spec import MappingInvalid, llm_output_schema, normalize, preview
 from onboarding.domain.mapping.target import load_target
 from onboarding.domain.profiling.profiler import profile, read_table
+from onboarding.domain.staging import counts, stage
 from onboarding.ports.blob import BlobStore
 from onboarding.ports.llm import LLMError, LLMPort
 
@@ -96,6 +97,7 @@ def step_map(conn: Connection, deps: PipelineDeps, file_id: str) -> None:
             conn, WORKER, "MAPPING_REUSED", "file", file_id,
             {**case, "mapping_id": str(reuse.id), "version": reuse.version},
         )  # fmt: skip
+        queue_pg.enqueue(conn, file_id, "transform")
         return
 
     p = conn.execute(
@@ -137,5 +139,36 @@ def step_map(conn: Connection, deps: PipelineDeps, file_id: str) -> None:
     )  # fmt: skip
 
 
+class NotReady(RuntimeError):
+    """The step cannot run yet (for example the mapping is not approved)."""
+
+
+def step_transform(conn: Connection, deps: PipelineDeps, file_id: str) -> None:
+    """Apply the file's approved mapping to every row, validate, score and stage the result."""
+    f = conn.execute(
+        text(
+            "SELECT f.case_id, f.kind, f.blob_name, m.id AS mapping_id, m.version, m.status, "
+            "m.body FROM source_file f JOIN mapping m ON m.id = f.mapping_id "
+            "WHERE f.id = CAST(:id AS uuid)"
+        ),
+        {"id": file_id},
+    ).first()
+    if f is None or f.status != "APPROVED":
+        raise NotReady(f"file {file_id} has no approved mapping")
+    df = read_table(deps.blobs.get(deps.raw_container, f.blob_name), f.kind)
+    rows = stage(f.body, df.to_dicts(), load_target())
+    staging_repo.replace_rows(conn, file_id, rows)
+    c = counts(rows)
+    conn.execute(
+        text("UPDATE source_file SET status='IN_REVIEW' WHERE id = CAST(:id AS uuid)"),
+        {"id": file_id},
+    )
+    audit_repo.append(
+        conn, WORKER, "TRANSFORM_COMPLETED", "file", file_id,
+        {"case_id": str(f.case_id), "mapping_id": str(f.mapping_id), "version": f.version,
+         "rows": len(rows), **{k.lower(): v for k, v in c.items()}},
+    )  # fmt: skip
+
+
 Step = Callable[[Connection, PipelineDeps, str], None]
-STEPS: dict[str, Step] = {"profile": step_profile, "map": step_map}
+STEPS: dict[str, Step] = {"profile": step_profile, "map": step_map, "transform": step_transform}

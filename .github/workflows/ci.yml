@@ -18,6 +18,7 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
+      - run: uv run mypy eval/run_eval.py
       - run: uv run lint-imports
       # Integration tests use Testcontainers (Docker is available on ubuntu runners).
       - run: uv run python ../data/synthetic/generate.py

@@ -49,7 +49,10 @@ def list_events(conn: Connection, entity_id: str | None = None) -> list[dict[str
     )
     params: dict[str, Any] = {}
     if entity_id:
-        sql += " WHERE entity_id = :eid OR payload->>'case_id' = :eid"
+        sql += (
+            " WHERE entity_id = :eid OR payload->>'case_id' = :eid"
+            " OR coalesce(payload->'case_ids', '[]'::jsonb) ? :eid"
+        )
         params["eid"] = entity_id
     rows = conn.execute(text(sql + " ORDER BY id"), params).mappings().all()
     return [dict(r) for r in rows]
