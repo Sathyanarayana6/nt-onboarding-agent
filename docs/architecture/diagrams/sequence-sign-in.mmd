@@ -1,0 +1,20 @@
+%% Sequence - Sign-in (OIDC auth code + PKCE)
+sequenceDiagram
+    autonumber
+    actor U as User
+    participant SPA as Review Web App
+    participant ID as Entra ID
+    participant APIM as API Management
+    participant API as Onboarding API
+
+    U->>SPA: Open app
+    SPA->>ID: Authorize request (code + PKCE challenge)
+    ID->>U: Sign-in + MFA
+    ID-->>SPA: Authorization code
+    SPA->>ID: Exchange code + verifier
+    ID-->>SPA: ID token + access token (app roles)
+    SPA->>APIM: Call API with bearer token
+    APIM->>APIM: validate-jwt (issuer, audience, expiry)
+    APIM->>API: Forward request
+    API->>API: Check app role for endpoint (RBAC)
+    API-->>SPA: Response

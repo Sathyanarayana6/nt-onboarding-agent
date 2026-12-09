@@ -1,0 +1,49 @@
+# Local MVP stack. Production runs the same images on Azure Container Apps (see docs/architecture/08).
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: onboarding
+      POSTGRES_PASSWORD: onboarding   # local dev only
+      POSTGRES_DB: onboarding
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U onboarding"]
+      interval: 3s
+      retries: 20
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite
+    command: azurite-blob --blobHost 0.0.0.0 --loose
+    ports: ["10000:10000"]
+
+  api:
+    build: ./backend
+    env_file: [.env]
+    environment:
+      ONB_DATABASE_URL: postgresql+psycopg://onboarding:onboarding@postgres:5432/onboarding
+      ONB_BLOB_CONNECTION_STRING: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;"
+    command: sh -c "alembic upgrade head && onboarding-api"
+    ports: ["8000:8000"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      azurite: {condition: service_started}
+
+  worker:
+    build: ./backend
+    env_file: [.env]
+    environment:
+      ONB_DATABASE_URL: postgresql+psycopg://onboarding:onboarding@postgres:5432/onboarding
+      ONB_BLOB_CONNECTION_STRING: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;"
+    command: onboarding-worker
+    depends_on:
+      api: {condition: service_started}
+
+  web:
+    build: ./frontend
+    ports: ["5173:80"]
+    depends_on: [api]
+
+volumes:
+  pgdata:

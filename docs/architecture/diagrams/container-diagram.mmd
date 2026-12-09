@@ -1,0 +1,38 @@
+%% C4 Level 2 - Containers (production view; MVP differences noted in labels)
+flowchart TB
+    classDef person fill:#08427b,stroke:#052e56,color:#fff
+    classDef container fill:#438dd5,stroke:#2e6295,color:#fff
+    classDef store fill:#2f6f9f,stroke:#1f4b6b,color:#fff
+    classDef ext fill:#999999,stroke:#6b6b6b,color:#fff
+
+    users["Analysts, Leads, Client Ops,<br/>Auditors, Admins"]:::person
+
+    subgraph boundary["Client Onboarding Agent - system boundary"]
+        spa["Review Web App<br/>[Container: React + TypeScript SPA]<br/>Upload, review grid, approvals"]:::container
+        api["Onboarding API<br/>[Container: Python FastAPI]<br/>Modular monolith - REST /api/v1"]:::container
+        worker["Pipeline Worker<br/>[Container: Python, same codebase]<br/>Profile, map, transform, validate, score"]:::container
+        queue[("Job Queue<br/>[MVP: Postgres table, SKIP LOCKED]<br/>[Prod: Azure Service Bus + DLQ]")]:::store
+        db[("Onboarding DB<br/>[PostgreSQL]<br/>Jobs, mappings, rows, reviews, audit")]:::store
+        blob[("File Store<br/>[Azure Blob Storage / Azurite]<br/>Raw uploads - immutable, exports")]:::store
+    end
+
+    idp["Microsoft Entra ID"]:::ext
+    llm["Claude via Microsoft Foundry"]:::ext
+    reporting["NT Reporting Platform"]:::ext
+    obs["Azure Monitor / App Insights"]:::ext
+
+    users -- "HTTPS" --> spa
+    spa -- "JSON over HTTPS, bearer token" --> api
+    spa -- "OIDC sign-in" --> idp
+    api -- "Validates JWT" --> idp
+    api -- "SQL" --> db
+    api -- "Upload / download via SAS-less managed identity" --> blob
+    api -- "Job + outbox row, one transaction" --> db
+    db -. "Outbox relay publishes job id" .-> queue
+    worker -- "Dequeue job" --> queue
+    worker -- "SQL" --> db
+    worker -- "Read raw / write export" --> blob
+    worker -- "Mapping proposal, structured output" --> llm
+    worker -- "Push approved export" --> reporting
+    api -. "OpenTelemetry" .-> obs
+    worker -. "OpenTelemetry" .-> obs

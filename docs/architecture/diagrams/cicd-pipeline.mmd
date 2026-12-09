@@ -1,0 +1,28 @@
+%% CI/CD - GitHub Actions to Azure Container Apps with Bicep IaC
+flowchart LR
+    classDef step fill:#0078d4,stroke:#005a9e,color:#fff
+    classDef gate fill:#f7b500,stroke:#a87b00,color:#000
+    classDef env fill:#107c10,stroke:#0b5a0b,color:#fff
+    classDef bad fill:#c50f1f,stroke:#8a0a15,color:#fff
+
+    dev["Developer<br/>feature branch"]:::step --> pr["Pull request<br/>CODEOWNERS review"]:::gate
+
+    subgraph ci["CI - every PR"]
+        lint["Lint + type check<br/>ruff, mypy, eslint, tsc"]:::step
+        unit["Unit tests<br/>pytest, vitest"]:::step
+        integ["Integration tests<br/>Postgres + Azurite in containers"]:::step
+        evalr["Eval gate<br/>F1 on golden set must not drop"]:::gate
+        sast["Security scans<br/>CodeQL, pip-audit, npm audit,<br/>secret scan, Bicep what-if"]:::gate
+        build["Build images<br/>SBOM + cosign sign"]:::step
+    end
+
+    pr --> lint --> unit --> integ --> evalr --> sast --> build
+    build --> merge["Merge to main"]:::gate
+    merge --> acr["Push to ACR<br/>immutable tag = git sha"]:::step
+    acr --> stg["Deploy staging<br/>Bicep + new revision"]:::env
+    stg --> smoke["Smoke + E2E tests<br/>Playwright"]:::gate
+    smoke --> approve["Manual approval<br/>change record"]:::gate
+    approve --> prod["Deploy prod<br/>new revision, 10% traffic"]:::env
+    prod --> watch["Watch SLOs 30 min<br/>error rate, latency, DLQ"]:::gate
+    watch -- "healthy" --> full["Shift 100% traffic"]:::env
+    watch -- "unhealthy" --> rb["Rollback<br/>traffic to previous revision"]:::bad

@@ -1,0 +1,23 @@
+%% Sequence - LLM failure, retry and fallback
+sequenceDiagram
+    autonumber
+    participant W as Pipeline Worker
+    participant LLM as Claude (Foundry)
+    participant DB as Postgres
+    participant Q as Job Queue
+    actor AN as Analyst
+
+    W->>LLM: Propose mapping (timeout 60s)
+    LLM--xW: 429 / 5xx / timeout
+    loop Up to 3 retries, exponential backoff + jitter
+        W->>LLM: Retry
+    end
+    alt Still failing or circuit open
+        W->>DB: case = NEEDS_MANUAL_MAPPING, audit
+        W-->>AN: Notify: map columns manually in UI
+    else Response fails JSON schema
+        W->>LLM: One repair attempt with validation errors
+        W->>DB: If still invalid: NEEDS_MANUAL_MAPPING
+    end
+    Note over W,Q: Worker crash mid-job: message not completed,<br/>redelivered - steps are idempotent by job id + step
+    Q-->>W: After max deliveries move to dead-letter queue, alert on-call

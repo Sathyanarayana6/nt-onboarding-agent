@@ -1,0 +1,34 @@
+%% Data Flow - sensitive data boundaries marked. Red = client confidential data. Amber = masked / minimized.
+flowchart LR
+    classDef conf fill:#c50f1f,stroke:#8a0a15,color:#fff
+    classDef masked fill:#f7b500,stroke:#a87b00,color:#000
+    classDef proc fill:#0078d4,stroke:#005a9e,color:#fff
+    classDef store fill:#2f6f9f,stroke:#1f4b6b,color:#fff
+
+    src["Custodian files<br/>CSV / XLSX<br/>account no, holdings, cash"]:::conf
+
+    subgraph tenant["NT Azure tenant - unmasked client data stays inside"]
+        raw[("Raw Zone - Blob<br/>immutable, encrypted CMK")]:::conf
+        prof["Profiler<br/>column stats"]:::proc
+        mask["Masker<br/>tokenize account ids,<br/>perturb amounts, keep formats"]:::proc
+        sample["Masked sample<br/>headers + 20 rows"]:::masked
+        approve["Analyst approves mapping<br/>using sample preview"]:::proc
+        mapping[("Mapping Registry - Postgres<br/>mapping JSON, no client rows")]:::store
+        xform["Transform Engine"]:::proc
+        staged[("Staged Rows - Postgres<br/>normalized + flags")]:::conf
+        rev["Analyst Review UI"]:::proc
+        out[("Export Zone - Blob<br/>standard format")]:::conf
+        audit[("Audit Log - Postgres<br/>who, what, when, hash chain")]:::store
+    end
+
+    rep["NT Reporting Platform"]:::conf
+    llm["Claude via Microsoft Foundry<br/>Anthropic = independent processor<br/>receives masked data only<br/>processing location: OPEN Q-7"]:::masked
+
+    src -- "HTTPS upload" --> raw
+    raw --> prof --> mask --> sample -- "crosses tenant boundary" --> llm
+    llm -- "mapping proposal JSON" --> approve --> mapping
+    raw --> xform
+    mapping -- "APPROVED mapping only" --> xform --> staged --> rev
+    rev -- "approved" --> out -- "private link" --> rep
+    rev -. "decisions" .-> audit
+    xform -. "run metadata" .-> audit

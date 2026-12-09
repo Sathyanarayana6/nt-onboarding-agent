@@ -1,0 +1,26 @@
+# secrets
+.env
+*.env.local
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.import_linter_cache/
+
+# node
+node_modules/
+frontend/dist/
+
+# generated data and reports
+data/synthetic/out/
+backend/eval/reports/
+
+# os / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

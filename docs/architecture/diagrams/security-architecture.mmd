@@ -1,0 +1,45 @@
+%% Security architecture - trust boundaries TB1..TB5
+flowchart TB
+    classDef untrusted fill:#c50f1f,stroke:#8a0a15,color:#fff
+    classDef ctrl fill:#107c10,stroke:#0b5a0b,color:#fff
+    classDef svc fill:#0078d4,stroke:#005a9e,color:#fff
+    classDef data fill:#2f6f9f,stroke:#1f4b6b,color:#fff
+
+    browser["User browser<br/>untrusted input: files, form data"]:::untrusted
+
+    subgraph tb1["TB1 - Internet / corporate edge"]
+        waf["Front Door WAF<br/>TLS 1.2+, OWASP CRS, IP allow-list"]:::ctrl
+    end
+
+    subgraph tb2["TB2 - API perimeter"]
+        apim["APIM<br/>validate-jwt, rate limit, size limit"]:::ctrl
+        entra["Entra ID<br/>OIDC auth code + PKCE, MFA, Conditional Access"]:::ctrl
+    end
+
+    subgraph tb3["TB3 - Application VNet, private only"]
+        api["API<br/>RBAC per app role, pydantic validation,<br/>file type + size checks, CSV-injection escape"]:::svc
+        wrk["Worker<br/>least-privilege managed identity<br/>masks samples, enforces output schema,<br/>treats cell text as data, never instructions"]:::svc
+    end
+
+    subgraph tb5["TB5 - External model processor"]
+        llm["Claude via Microsoft Foundry<br/>Anthropic = independent processor<br/>no tools, cannot act"]:::untrusted
+    end
+
+    subgraph tb4["TB4 - Data plane, private endpoints"]
+        kv["Key Vault<br/>CMK, rotation"]:::ctrl
+        pg[("Postgres<br/>TDE + CMK, row-level tenant filter")]:::data
+        st[("Blob<br/>CMK, immutability, soft delete")]:::data
+        audit[("Audit log<br/>append-only, hash chain")]:::data
+    end
+
+    browser -- "HTTPS" --> waf --> apim --> api
+    browser -. "sign-in" .-> entra
+    apim -. "token validation, JWKS" .-> entra
+    api -- "TLS, MI auth" --> pg
+    api -- "TLS, MI auth" --> st
+    wrk -- "TLS, MI auth" --> pg
+    wrk -- "TLS, MI auth" --> st
+    wrk -- "masked samples only" --> llm
+    api -- "get keys" --> kv
+    api --> audit
+    wrk --> audit

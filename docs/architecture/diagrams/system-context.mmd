@@ -1,0 +1,31 @@
+%% C4 Level 1 - System Context: NT-style Client Onboarding Agent
+flowchart LR
+    classDef person fill:#08427b,stroke:#052e56,color:#fff
+    classDef system fill:#1168bd,stroke:#0b4884,color:#fff
+    classDef ext fill:#999999,stroke:#6b6b6b,color:#fff
+
+    analyst["Onboarding Analyst<br/>[Person]<br/>Reviews exceptions, fixes mappings"]:::person
+    lead["Onboarding Lead<br/>[Person]<br/>Approves go-live"]:::person
+    clientops["Client Operations Contact<br/>[Person]<br/>Uploads custodian files"]:::person
+    auditor["Auditor<br/>[Person]<br/>Read-only audit access"]:::person
+    admin["Platform Admin<br/>[Person]<br/>Config, roles, target schema"]:::person
+
+    system["Client Onboarding Agent<br/>[Software System]<br/>Profiles, maps, transforms, validates<br/>and exports historical transaction data"]:::system
+
+    idp["Microsoft Entra ID<br/>[External System]<br/>Identity provider, OIDC"]:::ext
+    llm["Claude via Microsoft Foundry<br/>[External System]<br/>LLM - Anthropic as independent processor"]:::ext
+    custodian["Prior Custodian Files<br/>[External Source]<br/>CSV / XLSX exports, varied formats"]:::ext
+    reporting["NT Reporting Platform<br/>[External System]<br/>Front Office Solutions - consumes standard format"]:::ext
+    m365["Microsoft 365<br/>[External System]<br/>Excel / SharePoint hand-off - optional"]:::ext
+
+    clientops -- "Uploads files via HTTPS" --> system
+    analyst -- "Reviews and corrects rows" --> system
+    lead -- "Approves go-live" --> system
+    auditor -- "Reads audit trail" --> system
+    admin -- "Manages config and roles" --> system
+    custodian -. "Files delivered by client" .-> clientops
+
+    system -- "Authenticates users - OIDC" --> idp
+    system -- "Mapping proposals - masked samples only" --> llm
+    system -- "Exports approved standard-format data" --> reporting
+    system -. "Optional review workbook" .-> m365

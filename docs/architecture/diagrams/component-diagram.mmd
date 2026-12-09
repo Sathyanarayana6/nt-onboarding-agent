@@ -1,0 +1,63 @@
+%% C4 Level 3 - Components of the Onboarding API + Pipeline Worker (one codebase, hexagonal)
+flowchart LR
+    classDef comp fill:#85bbf0,stroke:#5d82a8,color:#000
+    classDef port fill:#ffe6a7,stroke:#b38f2d,color:#000
+    classDef ext fill:#999999,stroke:#6b6b6b,color:#fff
+
+    spa["Review Web App"]:::ext
+
+    subgraph inbound["Inbound adapters"]
+        rest["REST Controllers<br/>/api/v1 - authn, RBAC, validation"]:::port
+        consumer["Job Consumer<br/>queue listener, idempotent"]:::port
+    end
+
+    subgraph domain["Domain modules"]
+        ingest["Ingestion<br/>checksum, type sniff, scan hook"]:::comp
+        profiler["Schema Profiler<br/>column types, formats, stats"]:::comp
+        agent["Mapping Agent<br/>LLM proposes mapping + rules"]:::comp
+        registry["Mapping Registry<br/>versioned per custodian"]:::comp
+        transform["Transform Engine<br/>deterministic apply"]:::comp
+        validate["Validation Engine<br/>ISIN/CUSIP, dates, ccy, recon"]:::comp
+        scorer["Confidence Scorer<br/>row flags + reasons"]:::comp
+        review["Review Workflow<br/>state machine, maker-checker"]:::comp
+        export["Export<br/>NT standard format"]:::comp
+        audit["Audit Log<br/>append-only, hash-chained"]:::comp
+        evalh["Evaluation Harness<br/>F1 vs golden dataset"]:::comp
+    end
+
+    subgraph outbound["Outbound adapters"]
+        repo["Postgres Repositories"]:::port
+        files["Blob Adapter"]:::port
+        llmport["LLM Port<br/>Foundry / Anthropic client"]:::port
+        qport["Queue Port<br/>PG queue / Service Bus"]:::port
+        sink["Reporting Sink"]:::port
+    end
+
+    spa --> rest
+    rest --> ingest
+    rest --> review
+    rest --> registry
+    ingest --> qport
+    consumer --> profiler
+    profiler --> registry
+    registry -- "no approved mapping" --> agent
+    agent --> llmport
+    registry -- "approved mapping" --> transform
+    agent -- "proposal" --> review
+    transform --> validate
+    validate --> scorer
+    scorer --> review
+    review -- "approved" --> export
+    export --> sink
+    export --> files
+    ingest --> files
+    ingest --> audit
+    agent --> audit
+    review --> audit
+    export --> audit
+    evalh --> transform
+    evalh --> validate
+    registry --> repo
+    review --> repo
+    audit --> repo
+    scorer --> repo

@@ -1,0 +1,78 @@
+[project]
+name = "onboarding"
+version = "0.1.0"
+description = "AI-assisted client onboarding agent: maps custodian transaction files to a standard schema."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.20.1",
+    "anthropic>=2.18.0",
+    "azure-storage-blob>=12.31.1",
+    "fastapi>=0.166.0",
+    "fastexcel>=0.22.0",
+    "openpyxl>=3.1.5",
+    "polars>=2.2.0",
+    "psycopg[binary]>=3.3.10",
+    "pydantic-settings>=2.16.4",
+    "pyjwt>=2.15.1",
+    "python-multipart>=0.0.34",
+    "sqlalchemy>=2.1.10",
+    "structlog>=26.1.0",
+    "uvicorn[standard]>=0.56.0",
+]
+
+[project.scripts]
+onboarding-api = "onboarding.api.main:run"
+onboarding-worker = "onboarding.worker.main:run"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM"]
+ignore = ["S101"]  # asserts are fine in tests
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+ignore_missing_imports = true
+mypy_path = "src"
+packages = ["onboarding"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["integration: needs Postgres and Azurite (Docker)"]
+
+[tool.importlinter]
+root_package = "onboarding"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Domain does not depend on adapters or entry points"
+type = "forbidden"
+source_modules = ["onboarding.domain"]
+forbidden_modules = ["onboarding.adapters", "onboarding.api", "onboarding.worker"]
+
+[[tool.importlinter.contracts]]
+name = "Transform and validation stay deterministic (no LLM)"
+type = "forbidden"
+source_modules = ["onboarding.domain.transform", "onboarding.domain.validation"]
+forbidden_modules = ["onboarding.ports.llm", "onboarding.adapters", "anthropic"]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "import-linter>=2.17",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+    "testcontainers>=4.15.0",
+]

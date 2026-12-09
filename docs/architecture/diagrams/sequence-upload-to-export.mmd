@@ -1,0 +1,50 @@
+%% Sequence - Upload to export (first file from a new custodian format)
+sequenceDiagram
+    autonumber
+    actor CO as Client Ops
+    participant SPA as Review Web App
+    participant API as Onboarding API
+    participant BL as Blob Store
+    participant Q as Job Queue
+    participant W as Pipeline Worker
+    participant LLM as Claude (Foundry)
+    participant DB as Postgres
+    actor AN as Analyst
+    actor LD as Lead
+
+    CO->>SPA: Create case, upload custodian file
+    SPA->>API: POST /api/v1/cases, then POST /cases/{caseId}/files
+    API->>API: Check type, size, checksum
+    API->>BL: Store raw file (immutable)
+    API->>DB: Insert file + job + outbox row in one transaction, audit
+    API-->>SPA: 202 Accepted + job id
+    DB-->>Q: Outbox relay publishes job id
+    W->>Q: Dequeue job id
+    W->>BL: Read raw file
+    W->>W: Profile columns
+    W->>DB: Look up APPROVED mapping for custodian + header fingerprint
+    alt No approved mapping
+        W->>W: Build masked sample
+        W->>LLM: Propose mapping (JSON schema)
+        LLM-->>W: Mapping + transform rules + confidence
+        W->>W: Preview transform on sample rows only
+        W->>DB: Save mapping (PROPOSED) + preview, case = MAPPING_PROPOSED
+        AN->>SPA: Review proposed mapping and preview
+        SPA->>API: POST /api/v1/mappings/{id}/approve
+        API->>DB: Mapping = APPROVED, audit, outbox: transform job
+        W->>Q: Dequeue transform job
+    end
+    W->>W: Apply APPROVED mapping to all rows (deterministic)
+    W->>W: Validate + score rows
+    W->>DB: Save staged rows + flags, case = IN_REVIEW
+    AN->>SPA: Open exception queue
+    SPA->>API: GET /api/v1/files/{fileId}/exceptions
+    AN->>SPA: Fix or accept flagged rows
+    SPA->>API: PATCH /api/v1/rows/{rowId}
+    API->>DB: Save decisions, audit
+    LD->>SPA: Approve go-live
+    SPA->>API: POST /api/v1/cases/{caseId}/approve
+    API->>API: Check approver is not a reviewer (maker-checker)
+    API->>DB: case = APPROVED, audit, outbox: export job
+    W->>BL: Write standard-format export
+    W->>DB: case = EXPORTED, audit

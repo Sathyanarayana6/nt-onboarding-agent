@@ -1,0 +1,819 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Onboarding agent architecture</title>
+<meta name="claude:search" content="Architecture diagrams for an AI client-onboarding agent that maps custodian transaction files to a standard format on Azure. Readers scroll through C4 context, container and component views, sequence flows, data flow, deployment, security boundaries and CI/CD. A technical architecture review sheet in the style of a C4 model handbook.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: clinical architecture review, calm and precise.
+   IDEA: an engineering drawing set - each sheet one view, a caption that states its point.
+   PICTURE: the diagrams themselves, full width.
+   COLOUR and TYPE: white, ink #0b0b10, signal green #00a862 band at top; Space Grotesk + Inter.
+   LAYOUT: headline band, sticky sheet index, one sheet per view. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#07130d);--ink:light-dark(#0b0b10,#e8f3ec);--mut:light-dark(#4a4f57,#9fb5a8);--line:light-dark(#e3e6ea,#1c3326);--sig:#00a862;--mist:light-dark(#eafaf2,#0d2017)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px);max-width:1240px;margin:0 auto}
+header{background:var(--sig);color:#04140b}
+header .band{padding-block:clamp(32px,5vw,64px)}
+h1,h2{font-family:"Space Grotesk",sans-serif;font-weight:500;line-height:1.05;text-wrap:balance;margin:0 0 12px}
+h1{font-size:clamp(32px,5vw,52px)}h2{font-size:clamp(24px,3vw,32px)}
+header p{max-width:70ch;margin:0;font-size:17px}
+.facts{display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:20px;font-size:15px}.facts b{font-family:"Space Grotesk";font-size:22px;display:block}
+nav{display:flex;gap:6px;overflow-x:auto;padding:10px max(5vw,16px);border-bottom:1px solid var(--line);background:var(--bg)}
+nav a{flex:none;color:var(--ink);text-decoration:none;padding:10px 12px;border-radius:6px;font-size:14px}nav a:hover,nav a:focus-visible{background:var(--mist);outline:2px solid var(--sig)}
+@media(min-width:900px){nav{position:sticky;top:0;z-index:2}}
+html{scroll-padding-top:72px}
+section{border-bottom:1px solid var(--line)}section>p{color:var(--mut);max-width:70ch;margin:0 0 20px}
+.dia{background:#fff;border:1px solid var(--line);border-radius:8px;padding:16px;overflow-x:auto}
+.dia svg{max-width:100%;height:auto;display:block;margin:0 auto}
+.dia .src{color:#666;font-size:12px;white-space:pre-wrap}
+.err{color:#c50f1f;font-weight:600}
+details{margin-top:12px}summary{cursor:pointer;color:var(--mut);font-size:14px;padding:8px 0}
+pre{overflow-x:auto;font-size:13px;background:var(--mist);padding:12px;border-radius:6px}
+#status{font-size:14px;margin-top:16px}
+</style></head><body>
+<header><div class="band">
+<h1>Client onboarding agent: ten architecture views</h1>
+<p>A design for an agent that turns a new client's historical transaction files from other custodians into a standard format, with an analyst reviewing only the exceptions. It is a modular monolith with one worker on Azure Container Apps. The LLM proposes the mapping and deterministic code applies it.</p>
+<div class="facts"><div><b>83%</b>less data-prep time reported by Northern Trust</div><div><b>96.5%</b>first-pass F1 reported</div><div><b>1 call</b>to the LLM per new file format, not per row</div></div>
+<div id="status">Rendering diagrams…</div>
+</div></header>
+<nav><a href="#context">System context</a><a href="#containers">Containers</a><a href="#components">Components</a><a href="#flow">Upload to export</a><a href="#failure">LLM failure and retry</a><a href="#data">Data flow and sensitive boundaries</a><a href="#deploy">Azure deployment</a><a href="#security">Security and trust boundaries</a><a href="#signin">Sign-in</a><a href="#cicd">CI/CD</a></nav>
+<main><section class="band" id="context"><h2>System context</h2><p>Five internal roles use one system. It talks to four outside systems, and the LLM only ever sees masked samples.</p><div class="dia" data-i="0"><pre class="src">%% C4 Level 1 - System Context: NT-style Client Onboarding Agent
+flowchart LR
+    classDef person fill:#08427b,stroke:#052e56,color:#fff
+    classDef system fill:#1168bd,stroke:#0b4884,color:#fff
+    classDef ext fill:#999999,stroke:#6b6b6b,color:#fff
+
+    analyst[&quot;Onboarding Analyst&lt;br/&gt;[Person]&lt;br/&gt;Reviews exceptions, fixes mappings&quot;]:::person
+    lead[&quot;Onboarding Lead&lt;br/&gt;[Person]&lt;br/&gt;Approves go-live&quot;]:::person
+    clientops[&quot;Client Operations Contact&lt;br/&gt;[Person]&lt;br/&gt;Uploads custodian files&quot;]:::person
+    auditor[&quot;Auditor&lt;br/&gt;[Person]&lt;br/&gt;Read-only audit access&quot;]:::person
+    admin[&quot;Platform Admin&lt;br/&gt;[Person]&lt;br/&gt;Config, roles, target schema&quot;]:::person
+
+    system[&quot;Client Onboarding Agent&lt;br/&gt;[Software System]&lt;br/&gt;Profiles, maps, transforms, validates&lt;br/&gt;and exports historical transaction data&quot;]:::system
+
+    idp[&quot;Microsoft Entra ID&lt;br/&gt;[External System]&lt;br/&gt;Identity provider, OIDC&quot;]:::ext
+    llm[&quot;Claude via Microsoft Foundry&lt;br/&gt;[External System]&lt;br/&gt;LLM - Anthropic as independent processor&quot;]:::ext
+    custodian[&quot;Prior Custodian Files&lt;br/&gt;[External Source]&lt;br/&gt;CSV / XLSX exports, varied formats&quot;]:::ext
+    reporting[&quot;NT Reporting Platform&lt;br/&gt;[External System]&lt;br/&gt;Front Office Solutions - consumes standard format&quot;]:::ext
+    m365[&quot;Microsoft 365&lt;br/&gt;[External System]&lt;br/&gt;Excel / SharePoint hand-off - optional&quot;]:::ext
+
+    clientops -- &quot;Uploads files via HTTPS&quot; --&gt; system
+    analyst -- &quot;Reviews and corrects rows&quot; --&gt; system
+    lead -- &quot;Approves go-live&quot; --&gt; system
+    auditor -- &quot;Reads audit trail&quot; --&gt; system
+    admin -- &quot;Manages config and roles&quot; --&gt; system
+    custodian -. &quot;Files delivered by client&quot; .-&gt; clientops
+
+    system -- &quot;Authenticates users - OIDC&quot; --&gt; idp
+    system -- &quot;Mapping proposals - masked samples only&quot; --&gt; llm
+    system -- &quot;Exports approved standard-format data&quot; --&gt; reporting
+    system -. &quot;Optional review workbook&quot; .-&gt; m365</pre></div><details><summary>Mermaid source</summary><pre>%% C4 Level 1 - System Context: NT-style Client Onboarding Agent
+flowchart LR
+    classDef person fill:#08427b,stroke:#052e56,color:#fff
+    classDef system fill:#1168bd,stroke:#0b4884,color:#fff
+    classDef ext fill:#999999,stroke:#6b6b6b,color:#fff
+
+    analyst[&quot;Onboarding Analyst&lt;br/&gt;[Person]&lt;br/&gt;Reviews exceptions, fixes mappings&quot;]:::person
+    lead[&quot;Onboarding Lead&lt;br/&gt;[Person]&lt;br/&gt;Approves go-live&quot;]:::person
+    clientops[&quot;Client Operations Contact&lt;br/&gt;[Person]&lt;br/&gt;Uploads custodian files&quot;]:::person
+    auditor[&quot;Auditor&lt;br/&gt;[Person]&lt;br/&gt;Read-only audit access&quot;]:::person
+    admin[&quot;Platform Admin&lt;br/&gt;[Person]&lt;br/&gt;Config, roles, target schema&quot;]:::person
+
+    system[&quot;Client Onboarding Agent&lt;br/&gt;[Software System]&lt;br/&gt;Profiles, maps, transforms, validates&lt;br/&gt;and exports historical transaction data&quot;]:::system
+
+    idp[&quot;Microsoft Entra ID&lt;br/&gt;[External System]&lt;br/&gt;Identity provider, OIDC&quot;]:::ext
+    llm[&quot;Claude via Microsoft Foundry&lt;br/&gt;[External System]&lt;br/&gt;LLM - Anthropic as independent processor&quot;]:::ext
+    custodian[&quot;Prior Custodian Files&lt;br/&gt;[External Source]&lt;br/&gt;CSV / XLSX exports, varied formats&quot;]:::ext
+    reporting[&quot;NT Reporting Platform&lt;br/&gt;[External System]&lt;br/&gt;Front Office Solutions - consumes standard format&quot;]:::ext
+    m365[&quot;Microsoft 365&lt;br/&gt;[External System]&lt;br/&gt;Excel / SharePoint hand-off - optional&quot;]:::ext
+
+    clientops -- &quot;Uploads files via HTTPS&quot; --&gt; system
+    analyst -- &quot;Reviews and corrects rows&quot; --&gt; system
+    lead -- &quot;Approves go-live&quot; --&gt; system
+    auditor -- &quot;Reads audit trail&quot; --&gt; system
+    admin -- &quot;Manages config and roles&quot; --&gt; system
+    custodian -. &quot;Files delivered by client&quot; .-&gt; clientops
+
+    system -- &quot;Authenticates users - OIDC&quot; --&gt; idp
+    system -- &quot;Mapping proposals - masked samples only&quot; --&gt; llm
+    system -- &quot;Exports approved standard-format data&quot; --&gt; reporting
+    system -. &quot;Optional review workbook&quot; .-&gt; m365</pre></details></section><section class="band" id="containers"><h2>Containers</h2><p>One codebase runs as an API and a worker. A queue between them keeps uploads fast while files process for minutes.</p><div class="dia" data-i="1"><pre class="src">%% C4 Level 2 - Containers (production view; MVP differences noted in labels)
+flowchart TB
+    classDef person fill:#08427b,stroke:#052e56,color:#fff
+    classDef container fill:#438dd5,stroke:#2e6295,color:#fff
+    classDef store fill:#2f6f9f,stroke:#1f4b6b,color:#fff
+    classDef ext fill:#999999,stroke:#6b6b6b,color:#fff
+
+    users[&quot;Analysts, Leads, Client Ops,&lt;br/&gt;Auditors, Admins&quot;]:::person
+
+    subgraph boundary[&quot;Client Onboarding Agent - system boundary&quot;]
+        spa[&quot;Review Web App&lt;br/&gt;[Container: React + TypeScript SPA]&lt;br/&gt;Upload, review grid, approvals&quot;]:::container
+        api[&quot;Onboarding API&lt;br/&gt;[Container: Python FastAPI]&lt;br/&gt;Modular monolith - REST /api/v1&quot;]:::container
+        worker[&quot;Pipeline Worker&lt;br/&gt;[Container: Python, same codebase]&lt;br/&gt;Profile, map, transform, validate, score&quot;]:::container
+        queue[(&quot;Job Queue&lt;br/&gt;[MVP: Postgres table, SKIP LOCKED]&lt;br/&gt;[Prod: Azure Service Bus + DLQ]&quot;)]:::store
+        db[(&quot;Onboarding DB&lt;br/&gt;[PostgreSQL]&lt;br/&gt;Jobs, mappings, rows, reviews, audit&quot;)]:::store
+        blob[(&quot;File Store&lt;br/&gt;[Azure Blob Storage / Azurite]&lt;br/&gt;Raw uploads - immutable, exports&quot;)]:::store
+    end
+
+    idp[&quot;Microsoft Entra ID&quot;]:::ext
+    llm[&quot;Claude via Microsoft Foundry&quot;]:::ext
+    reporting[&quot;NT Reporting Platform&quot;]:::ext
+    obs[&quot;Azure Monitor / App Insights&quot;]:::ext
+
+    users -- &quot;HTTPS&quot; --&gt; spa
+    spa -- &quot;JSON over HTTPS, bearer token&quot; --&gt; api
+    spa -- &quot;OIDC sign-in&quot; --&gt; idp
+    api -- &quot;Validates JWT&quot; --&gt; idp
+    api -- &quot;SQL&quot; --&gt; db
+    api -- &quot;Upload / download via SAS-less managed identity&quot; --&gt; blob
+    api -- &quot;Job + outbox row, one transaction&quot; --&gt; db
+    db -. &quot;Outbox relay publishes job id&quot; .-&gt; queue
+    worker -- &quot;Dequeue job&quot; --&gt; queue
+    worker -- &quot;SQL&quot; --&gt; db
+    worker -- &quot;Read raw / write export&quot; --&gt; blob
+    worker -- &quot;Mapping proposal, structured output&quot; --&gt; llm
+    worker -- &quot;Push approved export&quot; --&gt; reporting
+    api -. &quot;OpenTelemetry&quot; .-&gt; obs
+    worker -. &quot;OpenTelemetry&quot; .-&gt; obs</pre></div><details><summary>Mermaid source</summary><pre>%% C4 Level 2 - Containers (production view; MVP differences noted in labels)
+flowchart TB
+    classDef person fill:#08427b,stroke:#052e56,color:#fff
+    classDef container fill:#438dd5,stroke:#2e6295,color:#fff
+    classDef store fill:#2f6f9f,stroke:#1f4b6b,color:#fff
+    classDef ext fill:#999999,stroke:#6b6b6b,color:#fff
+
+    users[&quot;Analysts, Leads, Client Ops,&lt;br/&gt;Auditors, Admins&quot;]:::person
+
+    subgraph boundary[&quot;Client Onboarding Agent - system boundary&quot;]
+        spa[&quot;Review Web App&lt;br/&gt;[Container: React + TypeScript SPA]&lt;br/&gt;Upload, review grid, approvals&quot;]:::container
+        api[&quot;Onboarding API&lt;br/&gt;[Container: Python FastAPI]&lt;br/&gt;Modular monolith - REST /api/v1&quot;]:::container
+        worker[&quot;Pipeline Worker&lt;br/&gt;[Container: Python, same codebase]&lt;br/&gt;Profile, map, transform, validate, score&quot;]:::container
+        queue[(&quot;Job Queue&lt;br/&gt;[MVP: Postgres table, SKIP LOCKED]&lt;br/&gt;[Prod: Azure Service Bus + DLQ]&quot;)]:::store
+        db[(&quot;Onboarding DB&lt;br/&gt;[PostgreSQL]&lt;br/&gt;Jobs, mappings, rows, reviews, audit&quot;)]:::store
+        blob[(&quot;File Store&lt;br/&gt;[Azure Blob Storage / Azurite]&lt;br/&gt;Raw uploads - immutable, exports&quot;)]:::store
+    end
+
+    idp[&quot;Microsoft Entra ID&quot;]:::ext
+    llm[&quot;Claude via Microsoft Foundry&quot;]:::ext
+    reporting[&quot;NT Reporting Platform&quot;]:::ext
+    obs[&quot;Azure Monitor / App Insights&quot;]:::ext
+
+    users -- &quot;HTTPS&quot; --&gt; spa
+    spa -- &quot;JSON over HTTPS, bearer token&quot; --&gt; api
+    spa -- &quot;OIDC sign-in&quot; --&gt; idp
+    api -- &quot;Validates JWT&quot; --&gt; idp
+    api -- &quot;SQL&quot; --&gt; db
+    api -- &quot;Upload / download via SAS-less managed identity&quot; --&gt; blob
+    api -- &quot;Job + outbox row, one transaction&quot; --&gt; db
+    db -. &quot;Outbox relay publishes job id&quot; .-&gt; queue
+    worker -- &quot;Dequeue job&quot; --&gt; queue
+    worker -- &quot;SQL&quot; --&gt; db
+    worker -- &quot;Read raw / write export&quot; --&gt; blob
+    worker -- &quot;Mapping proposal, structured output&quot; --&gt; llm
+    worker -- &quot;Push approved export&quot; --&gt; reporting
+    api -. &quot;OpenTelemetry&quot; .-&gt; obs
+    worker -. &quot;OpenTelemetry&quot; .-&gt; obs</pre></details></section><section class="band" id="components"><h2>Components</h2><p>Hexagonal layout. The LLM sits behind one port, and the transform and validation engines never call it, so output is deterministic.</p><div class="dia" data-i="2"><pre class="src">%% C4 Level 3 - Components of the Onboarding API + Pipeline Worker (one codebase, hexagonal)
+flowchart LR
+    classDef comp fill:#85bbf0,stroke:#5d82a8,color:#000
+    classDef port fill:#ffe6a7,stroke:#b38f2d,color:#000
+    classDef ext fill:#999999,stroke:#6b6b6b,color:#fff
+
+    spa[&quot;Review Web App&quot;]:::ext
+
+    subgraph inbound[&quot;Inbound adapters&quot;]
+        rest[&quot;REST Controllers&lt;br/&gt;/api/v1 - authn, RBAC, validation&quot;]:::port
+        consumer[&quot;Job Consumer&lt;br/&gt;queue listener, idempotent&quot;]:::port
+    end
+
+    subgraph domain[&quot;Domain modules&quot;]
+        ingest[&quot;Ingestion&lt;br/&gt;checksum, type sniff, scan hook&quot;]:::comp
+        profiler[&quot;Schema Profiler&lt;br/&gt;column types, formats, stats&quot;]:::comp
+        agent[&quot;Mapping Agent&lt;br/&gt;LLM proposes mapping + rules&quot;]:::comp
+        registry[&quot;Mapping Registry&lt;br/&gt;versioned per custodian&quot;]:::comp
+        transform[&quot;Transform Engine&lt;br/&gt;deterministic apply&quot;]:::comp
+        validate[&quot;Validation Engine&lt;br/&gt;ISIN/CUSIP, dates, ccy, recon&quot;]:::comp
+        scorer[&quot;Confidence Scorer&lt;br/&gt;row flags + reasons&quot;]:::comp
+        review[&quot;Review Workflow&lt;br/&gt;state machine, maker-checker&quot;]:::comp
+        export[&quot;Export&lt;br/&gt;NT standard format&quot;]:::comp
+        audit[&quot;Audit Log&lt;br/&gt;append-only, hash-chained&quot;]:::comp
+        evalh[&quot;Evaluation Harness&lt;br/&gt;F1 vs golden dataset&quot;]:::comp
+    end
+
+    subgraph outbound[&quot;Outbound adapters&quot;]
+        repo[&quot;Postgres Repositories&quot;]:::port
+        files[&quot;Blob Adapter&quot;]:::port
+        llmport[&quot;LLM Port&lt;br/&gt;Foundry / Anthropic client&quot;]:::port
+        qport[&quot;Queue Port&lt;br/&gt;PG queue / Service Bus&quot;]:::port
+        sink[&quot;Reporting Sink&quot;]:::port
+    end
+
+    spa --&gt; rest
+    rest --&gt; ingest
+    rest --&gt; review
+    rest --&gt; registry
+    ingest --&gt; qport
+    consumer --&gt; profiler
+    profiler --&gt; registry
+    registry -- &quot;no approved mapping&quot; --&gt; agent
+    agent --&gt; llmport
+    registry -- &quot;approved mapping&quot; --&gt; transform
+    agent -- &quot;proposal&quot; --&gt; review
+    transform --&gt; validate
+    validate --&gt; scorer
+    scorer --&gt; review
+    review -- &quot;approved&quot; --&gt; export
+    export --&gt; sink
+    export --&gt; files
+    ingest --&gt; files
+    ingest --&gt; audit
+    agent --&gt; audit
+    review --&gt; audit
+    export --&gt; audit
+    evalh --&gt; transform
+    evalh --&gt; validate
+    registry --&gt; repo
+    review --&gt; repo
+    audit --&gt; repo
+    scorer --&gt; repo</pre></div><details><summary>Mermaid source</summary><pre>%% C4 Level 3 - Components of the Onboarding API + Pipeline Worker (one codebase, hexagonal)
+flowchart LR
+    classDef comp fill:#85bbf0,stroke:#5d82a8,color:#000
+    classDef port fill:#ffe6a7,stroke:#b38f2d,color:#000
+    classDef ext fill:#999999,stroke:#6b6b6b,color:#fff
+
+    spa[&quot;Review Web App&quot;]:::ext
+
+    subgraph inbound[&quot;Inbound adapters&quot;]
+        rest[&quot;REST Controllers&lt;br/&gt;/api/v1 - authn, RBAC, validation&quot;]:::port
+        consumer[&quot;Job Consumer&lt;br/&gt;queue listener, idempotent&quot;]:::port
+    end
+
+    subgraph domain[&quot;Domain modules&quot;]
+        ingest[&quot;Ingestion&lt;br/&gt;checksum, type sniff, scan hook&quot;]:::comp
+        profiler[&quot;Schema Profiler&lt;br/&gt;column types, formats, stats&quot;]:::comp
+        agent[&quot;Mapping Agent&lt;br/&gt;LLM proposes mapping + rules&quot;]:::comp
+        registry[&quot;Mapping Registry&lt;br/&gt;versioned per custodian&quot;]:::comp
+        transform[&quot;Transform Engine&lt;br/&gt;deterministic apply&quot;]:::comp
+        validate[&quot;Validation Engine&lt;br/&gt;ISIN/CUSIP, dates, ccy, recon&quot;]:::comp
+        scorer[&quot;Confidence Scorer&lt;br/&gt;row flags + reasons&quot;]:::comp
+        review[&quot;Review Workflow&lt;br/&gt;state machine, maker-checker&quot;]:::comp
+        export[&quot;Export&lt;br/&gt;NT standard format&quot;]:::comp
+        audit[&quot;Audit Log&lt;br/&gt;append-only, hash-chained&quot;]:::comp
+        evalh[&quot;Evaluation Harness&lt;br/&gt;F1 vs golden dataset&quot;]:::comp
+    end
+
+    subgraph outbound[&quot;Outbound adapters&quot;]
+        repo[&quot;Postgres Repositories&quot;]:::port
+        files[&quot;Blob Adapter&quot;]:::port
+        llmport[&quot;LLM Port&lt;br/&gt;Foundry / Anthropic client&quot;]:::port
+        qport[&quot;Queue Port&lt;br/&gt;PG queue / Service Bus&quot;]:::port
+        sink[&quot;Reporting Sink&quot;]:::port
+    end
+
+    spa --&gt; rest
+    rest --&gt; ingest
+    rest --&gt; review
+    rest --&gt; registry
+    ingest --&gt; qport
+    consumer --&gt; profiler
+    profiler --&gt; registry
+    registry -- &quot;no approved mapping&quot; --&gt; agent
+    agent --&gt; llmport
+    registry -- &quot;approved mapping&quot; --&gt; transform
+    agent -- &quot;proposal&quot; --&gt; review
+    transform --&gt; validate
+    validate --&gt; scorer
+    scorer --&gt; review
+    review -- &quot;approved&quot; --&gt; export
+    export --&gt; sink
+    export --&gt; files
+    ingest --&gt; files
+    ingest --&gt; audit
+    agent --&gt; audit
+    review --&gt; audit
+    export --&gt; audit
+    evalh --&gt; transform
+    evalh --&gt; validate
+    registry --&gt; repo
+    review --&gt; repo
+    audit --&gt; repo
+    scorer --&gt; repo</pre></details></section><section class="band" id="flow"><h2>Upload to export</h2><p>The happy path. The LLM is called only when no approved mapping exists for this custodian format.</p><div class="dia" data-i="3"><pre class="src">%% Sequence - Upload to export (first file from a new custodian format)
+sequenceDiagram
+    autonumber
+    actor CO as Client Ops
+    participant SPA as Review Web App
+    participant API as Onboarding API
+    participant BL as Blob Store
+    participant Q as Job Queue
+    participant W as Pipeline Worker
+    participant LLM as Claude (Foundry)
+    participant DB as Postgres
+    actor AN as Analyst
+    actor LD as Lead
+
+    CO-&gt;&gt;SPA: Create case, upload custodian file
+    SPA-&gt;&gt;API: POST /api/v1/cases, then POST /cases/{caseId}/files
+    API-&gt;&gt;API: Check type, size, checksum
+    API-&gt;&gt;BL: Store raw file (immutable)
+    API-&gt;&gt;DB: Insert file + job + outbox row in one transaction, audit
+    API--&gt;&gt;SPA: 202 Accepted + job id
+    DB--&gt;&gt;Q: Outbox relay publishes job id
+    W-&gt;&gt;Q: Dequeue job id
+    W-&gt;&gt;BL: Read raw file
+    W-&gt;&gt;W: Profile columns
+    W-&gt;&gt;DB: Look up APPROVED mapping for custodian + header fingerprint
+    alt No approved mapping
+        W-&gt;&gt;W: Build masked sample
+        W-&gt;&gt;LLM: Propose mapping (JSON schema)
+        LLM--&gt;&gt;W: Mapping + transform rules + confidence
+        W-&gt;&gt;W: Preview transform on sample rows only
+        W-&gt;&gt;DB: Save mapping (PROPOSED) + preview, case = MAPPING_PROPOSED
+        AN-&gt;&gt;SPA: Review proposed mapping and preview
+        SPA-&gt;&gt;API: POST /api/v1/mappings/{id}/approve
+        API-&gt;&gt;DB: Mapping = APPROVED, audit, outbox: transform job
+        W-&gt;&gt;Q: Dequeue transform job
+    end
+    W-&gt;&gt;W: Apply APPROVED mapping to all rows (deterministic)
+    W-&gt;&gt;W: Validate + score rows
+    W-&gt;&gt;DB: Save staged rows + flags, case = IN_REVIEW
+    AN-&gt;&gt;SPA: Open exception queue
+    SPA-&gt;&gt;API: GET /api/v1/files/{fileId}/exceptions
+    AN-&gt;&gt;SPA: Fix or accept flagged rows
+    SPA-&gt;&gt;API: PATCH /api/v1/rows/{rowId}
+    API-&gt;&gt;DB: Save decisions, audit
+    LD-&gt;&gt;SPA: Approve go-live
+    SPA-&gt;&gt;API: POST /api/v1/cases/{caseId}/approve
+    API-&gt;&gt;API: Check approver is not a reviewer (maker-checker)
+    API-&gt;&gt;DB: case = APPROVED, audit, outbox: export job
+    W-&gt;&gt;BL: Write standard-format export
+    W-&gt;&gt;DB: case = EXPORTED, audit</pre></div><details><summary>Mermaid source</summary><pre>%% Sequence - Upload to export (first file from a new custodian format)
+sequenceDiagram
+    autonumber
+    actor CO as Client Ops
+    participant SPA as Review Web App
+    participant API as Onboarding API
+    participant BL as Blob Store
+    participant Q as Job Queue
+    participant W as Pipeline Worker
+    participant LLM as Claude (Foundry)
+    participant DB as Postgres
+    actor AN as Analyst
+    actor LD as Lead
+
+    CO-&gt;&gt;SPA: Create case, upload custodian file
+    SPA-&gt;&gt;API: POST /api/v1/cases, then POST /cases/{caseId}/files
+    API-&gt;&gt;API: Check type, size, checksum
+    API-&gt;&gt;BL: Store raw file (immutable)
+    API-&gt;&gt;DB: Insert file + job + outbox row in one transaction, audit
+    API--&gt;&gt;SPA: 202 Accepted + job id
+    DB--&gt;&gt;Q: Outbox relay publishes job id
+    W-&gt;&gt;Q: Dequeue job id
+    W-&gt;&gt;BL: Read raw file
+    W-&gt;&gt;W: Profile columns
+    W-&gt;&gt;DB: Look up APPROVED mapping for custodian + header fingerprint
+    alt No approved mapping
+        W-&gt;&gt;W: Build masked sample
+        W-&gt;&gt;LLM: Propose mapping (JSON schema)
+        LLM--&gt;&gt;W: Mapping + transform rules + confidence
+        W-&gt;&gt;W: Preview transform on sample rows only
+        W-&gt;&gt;DB: Save mapping (PROPOSED) + preview, case = MAPPING_PROPOSED
+        AN-&gt;&gt;SPA: Review proposed mapping and preview
+        SPA-&gt;&gt;API: POST /api/v1/mappings/{id}/approve
+        API-&gt;&gt;DB: Mapping = APPROVED, audit, outbox: transform job
+        W-&gt;&gt;Q: Dequeue transform job
+    end
+    W-&gt;&gt;W: Apply APPROVED mapping to all rows (deterministic)
+    W-&gt;&gt;W: Validate + score rows
+    W-&gt;&gt;DB: Save staged rows + flags, case = IN_REVIEW
+    AN-&gt;&gt;SPA: Open exception queue
+    SPA-&gt;&gt;API: GET /api/v1/files/{fileId}/exceptions
+    AN-&gt;&gt;SPA: Fix or accept flagged rows
+    SPA-&gt;&gt;API: PATCH /api/v1/rows/{rowId}
+    API-&gt;&gt;DB: Save decisions, audit
+    LD-&gt;&gt;SPA: Approve go-live
+    SPA-&gt;&gt;API: POST /api/v1/cases/{caseId}/approve
+    API-&gt;&gt;API: Check approver is not a reviewer (maker-checker)
+    API-&gt;&gt;DB: case = APPROVED, audit, outbox: export job
+    W-&gt;&gt;BL: Write standard-format export
+    W-&gt;&gt;DB: case = EXPORTED, audit</pre></details></section><section class="band" id="failure"><h2>LLM failure and retry</h2><p>Three retries with backoff, then a circuit breaker. If the LLM is still down, the case falls back to manual mapping. Crashed jobs are redelivered, and poison messages go to the dead-letter queue.</p><div class="dia" data-i="4"><pre class="src">%% Sequence - LLM failure, retry and fallback
+sequenceDiagram
+    autonumber
+    participant W as Pipeline Worker
+    participant LLM as Claude (Foundry)
+    participant DB as Postgres
+    participant Q as Job Queue
+    actor AN as Analyst
+
+    W-&gt;&gt;LLM: Propose mapping (timeout 60s)
+    LLM--xW: 429 / 5xx / timeout
+    loop Up to 3 retries, exponential backoff + jitter
+        W-&gt;&gt;LLM: Retry
+    end
+    alt Still failing or circuit open
+        W-&gt;&gt;DB: case = NEEDS_MANUAL_MAPPING, audit
+        W--&gt;&gt;AN: Notify: map columns manually in UI
+    else Response fails JSON schema
+        W-&gt;&gt;LLM: One repair attempt with validation errors
+        W-&gt;&gt;DB: If still invalid: NEEDS_MANUAL_MAPPING
+    end
+    Note over W,Q: Worker crash mid-job: message not completed,&lt;br/&gt;redelivered - steps are idempotent by job id + step
+    Q--&gt;&gt;W: After max deliveries move to dead-letter queue, alert on-call</pre></div><details><summary>Mermaid source</summary><pre>%% Sequence - LLM failure, retry and fallback
+sequenceDiagram
+    autonumber
+    participant W as Pipeline Worker
+    participant LLM as Claude (Foundry)
+    participant DB as Postgres
+    participant Q as Job Queue
+    actor AN as Analyst
+
+    W-&gt;&gt;LLM: Propose mapping (timeout 60s)
+    LLM--xW: 429 / 5xx / timeout
+    loop Up to 3 retries, exponential backoff + jitter
+        W-&gt;&gt;LLM: Retry
+    end
+    alt Still failing or circuit open
+        W-&gt;&gt;DB: case = NEEDS_MANUAL_MAPPING, audit
+        W--&gt;&gt;AN: Notify: map columns manually in UI
+    else Response fails JSON schema
+        W-&gt;&gt;LLM: One repair attempt with validation errors
+        W-&gt;&gt;DB: If still invalid: NEEDS_MANUAL_MAPPING
+    end
+    Note over W,Q: Worker crash mid-job: message not completed,&lt;br/&gt;redelivered - steps are idempotent by job id + step
+    Q--&gt;&gt;W: After max deliveries move to dead-letter queue, alert on-call</pre></details></section><section class="band" id="data"><h2>Data flow and sensitive boundaries</h2><p>Red is client-confidential data. Unmasked data stays inside the tenant. Only a 20-row masked sample crosses to the model, and only after the analyst approves the mapping it proposes, which is then applied to every row.</p><div class="dia" data-i="5"><pre class="src">%% Data Flow - sensitive data boundaries marked. Red = client confidential data. Amber = masked / minimized.
+flowchart LR
+    classDef conf fill:#c50f1f,stroke:#8a0a15,color:#fff
+    classDef masked fill:#f7b500,stroke:#a87b00,color:#000
+    classDef proc fill:#0078d4,stroke:#005a9e,color:#fff
+    classDef store fill:#2f6f9f,stroke:#1f4b6b,color:#fff
+
+    src[&quot;Custodian files&lt;br/&gt;CSV / XLSX&lt;br/&gt;account no, holdings, cash&quot;]:::conf
+
+    subgraph tenant[&quot;NT Azure tenant - unmasked client data stays inside&quot;]
+        raw[(&quot;Raw Zone - Blob&lt;br/&gt;immutable, encrypted CMK&quot;)]:::conf
+        prof[&quot;Profiler&lt;br/&gt;column stats&quot;]:::proc
+        mask[&quot;Masker&lt;br/&gt;tokenize account ids,&lt;br/&gt;perturb amounts, keep formats&quot;]:::proc
+        sample[&quot;Masked sample&lt;br/&gt;headers + 20 rows&quot;]:::masked
+        approve[&quot;Analyst approves mapping&lt;br/&gt;using sample preview&quot;]:::proc
+        mapping[(&quot;Mapping Registry - Postgres&lt;br/&gt;mapping JSON, no client rows&quot;)]:::store
+        xform[&quot;Transform Engine&quot;]:::proc
+        staged[(&quot;Staged Rows - Postgres&lt;br/&gt;normalized + flags&quot;)]:::conf
+        rev[&quot;Analyst Review UI&quot;]:::proc
+        out[(&quot;Export Zone - Blob&lt;br/&gt;standard format&quot;)]:::conf
+        audit[(&quot;Audit Log - Postgres&lt;br/&gt;who, what, when, hash chain&quot;)]:::store
+    end
+
+    rep[&quot;NT Reporting Platform&quot;]:::conf
+    llm[&quot;Claude via Microsoft Foundry&lt;br/&gt;Anthropic = independent processor&lt;br/&gt;receives masked data only&lt;br/&gt;processing location: OPEN Q-7&quot;]:::masked
+
+    src -- &quot;HTTPS upload&quot; --&gt; raw
+    raw --&gt; prof --&gt; mask --&gt; sample -- &quot;crosses tenant boundary&quot; --&gt; llm
+    llm -- &quot;mapping proposal JSON&quot; --&gt; approve --&gt; mapping
+    raw --&gt; xform
+    mapping -- &quot;APPROVED mapping only&quot; --&gt; xform --&gt; staged --&gt; rev
+    rev -- &quot;approved&quot; --&gt; out -- &quot;private link&quot; --&gt; rep
+    rev -. &quot;decisions&quot; .-&gt; audit
+    xform -. &quot;run metadata&quot; .-&gt; audit</pre></div><details><summary>Mermaid source</summary><pre>%% Data Flow - sensitive data boundaries marked. Red = client confidential data. Amber = masked / minimized.
+flowchart LR
+    classDef conf fill:#c50f1f,stroke:#8a0a15,color:#fff
+    classDef masked fill:#f7b500,stroke:#a87b00,color:#000
+    classDef proc fill:#0078d4,stroke:#005a9e,color:#fff
+    classDef store fill:#2f6f9f,stroke:#1f4b6b,color:#fff
+
+    src[&quot;Custodian files&lt;br/&gt;CSV / XLSX&lt;br/&gt;account no, holdings, cash&quot;]:::conf
+
+    subgraph tenant[&quot;NT Azure tenant - unmasked client data stays inside&quot;]
+        raw[(&quot;Raw Zone - Blob&lt;br/&gt;immutable, encrypted CMK&quot;)]:::conf
+        prof[&quot;Profiler&lt;br/&gt;column stats&quot;]:::proc
+        mask[&quot;Masker&lt;br/&gt;tokenize account ids,&lt;br/&gt;perturb amounts, keep formats&quot;]:::proc
+        sample[&quot;Masked sample&lt;br/&gt;headers + 20 rows&quot;]:::masked
+        approve[&quot;Analyst approves mapping&lt;br/&gt;using sample preview&quot;]:::proc
+        mapping[(&quot;Mapping Registry - Postgres&lt;br/&gt;mapping JSON, no client rows&quot;)]:::store
+        xform[&quot;Transform Engine&quot;]:::proc
+        staged[(&quot;Staged Rows - Postgres&lt;br/&gt;normalized + flags&quot;)]:::conf
+        rev[&quot;Analyst Review UI&quot;]:::proc
+        out[(&quot;Export Zone - Blob&lt;br/&gt;standard format&quot;)]:::conf
+        audit[(&quot;Audit Log - Postgres&lt;br/&gt;who, what, when, hash chain&quot;)]:::store
+    end
+
+    rep[&quot;NT Reporting Platform&quot;]:::conf
+    llm[&quot;Claude via Microsoft Foundry&lt;br/&gt;Anthropic = independent processor&lt;br/&gt;receives masked data only&lt;br/&gt;processing location: OPEN Q-7&quot;]:::masked
+
+    src -- &quot;HTTPS upload&quot; --&gt; raw
+    raw --&gt; prof --&gt; mask --&gt; sample -- &quot;crosses tenant boundary&quot; --&gt; llm
+    llm -- &quot;mapping proposal JSON&quot; --&gt; approve --&gt; mapping
+    raw --&gt; xform
+    mapping -- &quot;APPROVED mapping only&quot; --&gt; xform --&gt; staged --&gt; rev
+    rev -- &quot;approved&quot; --&gt; out -- &quot;private link&quot; --&gt; rep
+    rev -. &quot;decisions&quot; .-&gt; audit
+    xform -. &quot;run metadata&quot; .-&gt; audit</pre></details></section><section class="band" id="deploy"><h2>Azure deployment</h2><p>One region, zone-redundant, private endpoints only. The worker scales from zero on queue depth.</p><div class="dia" data-i="6"><pre class="src">%% Deployment - Azure production (one region, zone-redundant). Dev = Docker Compose; Staging = same topology, smaller SKUs.
+flowchart TB
+    classDef edge fill:#5c2d91,stroke:#3b1d5e,color:#fff
+    classDef compute fill:#0078d4,stroke:#005a9e,color:#fff
+    classDef data fill:#2f6f9f,stroke:#1f4b6b,color:#fff
+    classDef sec fill:#107c10,stroke:#0b5a0b,color:#fff
+    classDef ext fill:#999999,stroke:#6b6b6b,color:#fff
+
+    user[&quot;NT users - corporate network / VPN&quot;]:::ext
+    dns[&quot;Azure DNS&quot;]:::edge
+    afd[&quot;Azure Front Door + WAF&lt;br/&gt;TLS 1.2+, OWASP rules, geo/IP allow-list&quot;]:::edge
+
+    subgraph sub[&quot;Azure Subscription: onboarding-prod&quot;]
+        subgraph vnet[&quot;VNet 10.40.0.0/16&quot;]
+            subgraph snet_apim[&quot;snet-apim - private&quot;]
+                apim[&quot;API Management&lt;br/&gt;internal mode&lt;br/&gt;JWT validation, rate limits, versioning&quot;]:::edge
+            end
+            subgraph snet_app[&quot;snet-apps - Container Apps environment, internal&quot;]
+                web[&quot;web: static SPA&lt;br/&gt;min 2 replicas&quot;]:::compute
+                api[&quot;api: FastAPI&lt;br/&gt;min 2, HTTP autoscale&quot;]:::compute
+                wrk[&quot;worker: pipeline&lt;br/&gt;0..N, KEDA scale on queue depth&quot;]:::compute
+            end
+            subgraph snet_pe[&quot;snet-private-endpoints&quot;]
+                pg[(&quot;PostgreSQL Flexible Server&lt;br/&gt;zone-redundant HA, PITR 35d&quot;)]:::data
+                sb[(&quot;Service Bus Premium&lt;br/&gt;queues + DLQ&quot;)]:::data
+                st[(&quot;Storage Account&lt;br/&gt;Blob, GRS, immutability policy&quot;)]:::data
+                kv[&quot;Key Vault&lt;br/&gt;CMK, secrets&quot;]:::sec
+                fdype[&quot;Foundry private endpoint&lt;br/&gt;network path only&quot;]:::sec
+            end
+        end
+        mon[&quot;Log Analytics + App Insights&quot;]:::sec
+        acr[&quot;Container Registry&lt;br/&gt;private, signed images&quot;]:::sec
+    end
+
+    entra[&quot;Microsoft Entra ID&quot;]:::ext
+    fdy[&quot;Claude via Microsoft Foundry&lt;br/&gt;Azure-hosted option, US data zone&lt;br/&gt;processing location: OPEN Q-7&quot;]:::ext
+    rep[&quot;NT Reporting Platform&lt;br/&gt;private link&quot;]:::ext
+
+    user --&gt; dns --&gt; afd -- &quot;Private Link origin&quot; --&gt; apim
+    apim --&gt; web
+    apim --&gt; api
+    user -. &quot;OIDC&quot; .-&gt; entra
+    api -- &quot;private endpoint&quot; --&gt; pg
+    api -- &quot;private endpoint&quot; --&gt; sb
+    api -- &quot;private endpoint&quot; --&gt; st
+    wrk -- &quot;private endpoint&quot; --&gt; sb
+    wrk -- &quot;private endpoint&quot; --&gt; pg
+    wrk -- &quot;private endpoint&quot; --&gt; st
+    wrk -- &quot;masked samples&quot; --&gt; fdype -.-&gt; fdy
+    wrk -- &quot;private link&quot; --&gt; rep
+    api -- &quot;managed identity&quot; --&gt; kv
+    wrk -- &quot;managed identity&quot; --&gt; kv
+    acr -. &quot;image pull&quot; .-&gt; snet_app
+    api -. &quot;telemetry&quot; .-&gt; mon
+    wrk -. &quot;telemetry&quot; .-&gt; mon</pre></div><details><summary>Mermaid source</summary><pre>%% Deployment - Azure production (one region, zone-redundant). Dev = Docker Compose; Staging = same topology, smaller SKUs.
+flowchart TB
+    classDef edge fill:#5c2d91,stroke:#3b1d5e,color:#fff
+    classDef compute fill:#0078d4,stroke:#005a9e,color:#fff
+    classDef data fill:#2f6f9f,stroke:#1f4b6b,color:#fff
+    classDef sec fill:#107c10,stroke:#0b5a0b,color:#fff
+    classDef ext fill:#999999,stroke:#6b6b6b,color:#fff
+
+    user[&quot;NT users - corporate network / VPN&quot;]:::ext
+    dns[&quot;Azure DNS&quot;]:::edge
+    afd[&quot;Azure Front Door + WAF&lt;br/&gt;TLS 1.2+, OWASP rules, geo/IP allow-list&quot;]:::edge
+
+    subgraph sub[&quot;Azure Subscription: onboarding-prod&quot;]
+        subgraph vnet[&quot;VNet 10.40.0.0/16&quot;]
+            subgraph snet_apim[&quot;snet-apim - private&quot;]
+                apim[&quot;API Management&lt;br/&gt;internal mode&lt;br/&gt;JWT validation, rate limits, versioning&quot;]:::edge
+            end
+            subgraph snet_app[&quot;snet-apps - Container Apps environment, internal&quot;]
+                web[&quot;web: static SPA&lt;br/&gt;min 2 replicas&quot;]:::compute
+                api[&quot;api: FastAPI&lt;br/&gt;min 2, HTTP autoscale&quot;]:::compute
+                wrk[&quot;worker: pipeline&lt;br/&gt;0..N, KEDA scale on queue depth&quot;]:::compute
+            end
+            subgraph snet_pe[&quot;snet-private-endpoints&quot;]
+                pg[(&quot;PostgreSQL Flexible Server&lt;br/&gt;zone-redundant HA, PITR 35d&quot;)]:::data
+                sb[(&quot;Service Bus Premium&lt;br/&gt;queues + DLQ&quot;)]:::data
+                st[(&quot;Storage Account&lt;br/&gt;Blob, GRS, immutability policy&quot;)]:::data
+                kv[&quot;Key Vault&lt;br/&gt;CMK, secrets&quot;]:::sec
+                fdype[&quot;Foundry private endpoint&lt;br/&gt;network path only&quot;]:::sec
+            end
+        end
+        mon[&quot;Log Analytics + App Insights&quot;]:::sec
+        acr[&quot;Container Registry&lt;br/&gt;private, signed images&quot;]:::sec
+    end
+
+    entra[&quot;Microsoft Entra ID&quot;]:::ext
+    fdy[&quot;Claude via Microsoft Foundry&lt;br/&gt;Azure-hosted option, US data zone&lt;br/&gt;processing location: OPEN Q-7&quot;]:::ext
+    rep[&quot;NT Reporting Platform&lt;br/&gt;private link&quot;]:::ext
+
+    user --&gt; dns --&gt; afd -- &quot;Private Link origin&quot; --&gt; apim
+    apim --&gt; web
+    apim --&gt; api
+    user -. &quot;OIDC&quot; .-&gt; entra
+    api -- &quot;private endpoint&quot; --&gt; pg
+    api -- &quot;private endpoint&quot; --&gt; sb
+    api -- &quot;private endpoint&quot; --&gt; st
+    wrk -- &quot;private endpoint&quot; --&gt; sb
+    wrk -- &quot;private endpoint&quot; --&gt; pg
+    wrk -- &quot;private endpoint&quot; --&gt; st
+    wrk -- &quot;masked samples&quot; --&gt; fdype -.-&gt; fdy
+    wrk -- &quot;private link&quot; --&gt; rep
+    api -- &quot;managed identity&quot; --&gt; kv
+    wrk -- &quot;managed identity&quot; --&gt; kv
+    acr -. &quot;image pull&quot; .-&gt; snet_app
+    api -. &quot;telemetry&quot; .-&gt; mon
+    wrk -. &quot;telemetry&quot; .-&gt; mon</pre></details></section><section class="band" id="security"><h2>Security and trust boundaries</h2><p>Four trust boundaries, each with its own controls. Identity is Entra ID, and services authenticate with managed identities.</p><div class="dia" data-i="7"><pre class="src">%% Security architecture - trust boundaries TB1..TB5
+flowchart TB
+    classDef untrusted fill:#c50f1f,stroke:#8a0a15,color:#fff
+    classDef ctrl fill:#107c10,stroke:#0b5a0b,color:#fff
+    classDef svc fill:#0078d4,stroke:#005a9e,color:#fff
+    classDef data fill:#2f6f9f,stroke:#1f4b6b,color:#fff
+
+    browser[&quot;User browser&lt;br/&gt;untrusted input: files, form data&quot;]:::untrusted
+
+    subgraph tb1[&quot;TB1 - Internet / corporate edge&quot;]
+        waf[&quot;Front Door WAF&lt;br/&gt;TLS 1.2+, OWASP CRS, IP allow-list&quot;]:::ctrl
+    end
+
+    subgraph tb2[&quot;TB2 - API perimeter&quot;]
+        apim[&quot;APIM&lt;br/&gt;validate-jwt, rate limit, size limit&quot;]:::ctrl
+        entra[&quot;Entra ID&lt;br/&gt;OIDC auth code + PKCE, MFA, Conditional Access&quot;]:::ctrl
+    end
+
+    subgraph tb3[&quot;TB3 - Application VNet, private only&quot;]
+        api[&quot;API&lt;br/&gt;RBAC per app role, pydantic validation,&lt;br/&gt;file type + size checks, CSV-injection escape&quot;]:::svc
+        wrk[&quot;Worker&lt;br/&gt;least-privilege managed identity&lt;br/&gt;masks samples, enforces output schema,&lt;br/&gt;treats cell text as data, never instructions&quot;]:::svc
+    end
+
+    subgraph tb5[&quot;TB5 - External model processor&quot;]
+        llm[&quot;Claude via Microsoft Foundry&lt;br/&gt;Anthropic = independent processor&lt;br/&gt;no tools, cannot act&quot;]:::untrusted
+    end
+
+    subgraph tb4[&quot;TB4 - Data plane, private endpoints&quot;]
+        kv[&quot;Key Vault&lt;br/&gt;CMK, rotation&quot;]:::ctrl
+        pg[(&quot;Postgres&lt;br/&gt;TDE + CMK, row-level tenant filter&quot;)]:::data
+        st[(&quot;Blob&lt;br/&gt;CMK, immutability, soft delete&quot;)]:::data
+        audit[(&quot;Audit log&lt;br/&gt;append-only, hash chain&quot;)]:::data
+    end
+
+    browser -- &quot;HTTPS&quot; --&gt; waf --&gt; apim --&gt; api
+    browser -. &quot;sign-in&quot; .-&gt; entra
+    apim -. &quot;token validation, JWKS&quot; .-&gt; entra
+    api -- &quot;TLS, MI auth&quot; --&gt; pg
+    api -- &quot;TLS, MI auth&quot; --&gt; st
+    wrk -- &quot;TLS, MI auth&quot; --&gt; pg
+    wrk -- &quot;TLS, MI auth&quot; --&gt; st
+    wrk -- &quot;masked samples only&quot; --&gt; llm
+    api -- &quot;get keys&quot; --&gt; kv
+    api --&gt; audit
+    wrk --&gt; audit</pre></div><details><summary>Mermaid source</summary><pre>%% Security architecture - trust boundaries TB1..TB5
+flowchart TB
+    classDef untrusted fill:#c50f1f,stroke:#8a0a15,color:#fff
+    classDef ctrl fill:#107c10,stroke:#0b5a0b,color:#fff
+    classDef svc fill:#0078d4,stroke:#005a9e,color:#fff
+    classDef data fill:#2f6f9f,stroke:#1f4b6b,color:#fff
+
+    browser[&quot;User browser&lt;br/&gt;untrusted input: files, form data&quot;]:::untrusted
+
+    subgraph tb1[&quot;TB1 - Internet / corporate edge&quot;]
+        waf[&quot;Front Door WAF&lt;br/&gt;TLS 1.2+, OWASP CRS, IP allow-list&quot;]:::ctrl
+    end
+
+    subgraph tb2[&quot;TB2 - API perimeter&quot;]
+        apim[&quot;APIM&lt;br/&gt;validate-jwt, rate limit, size limit&quot;]:::ctrl
+        entra[&quot;Entra ID&lt;br/&gt;OIDC auth code + PKCE, MFA, Conditional Access&quot;]:::ctrl
+    end
+
+    subgraph tb3[&quot;TB3 - Application VNet, private only&quot;]
+        api[&quot;API&lt;br/&gt;RBAC per app role, pydantic validation,&lt;br/&gt;file type + size checks, CSV-injection escape&quot;]:::svc
+        wrk[&quot;Worker&lt;br/&gt;least-privilege managed identity&lt;br/&gt;masks samples, enforces output schema,&lt;br/&gt;treats cell text as data, never instructions&quot;]:::svc
+    end
+
+    subgraph tb5[&quot;TB5 - External model processor&quot;]
+        llm[&quot;Claude via Microsoft Foundry&lt;br/&gt;Anthropic = independent processor&lt;br/&gt;no tools, cannot act&quot;]:::untrusted
+    end
+
+    subgraph tb4[&quot;TB4 - Data plane, private endpoints&quot;]
+        kv[&quot;Key Vault&lt;br/&gt;CMK, rotation&quot;]:::ctrl
+        pg[(&quot;Postgres&lt;br/&gt;TDE + CMK, row-level tenant filter&quot;)]:::data
+        st[(&quot;Blob&lt;br/&gt;CMK, immutability, soft delete&quot;)]:::data
+        audit[(&quot;Audit log&lt;br/&gt;append-only, hash chain&quot;)]:::data
+    end
+
+    browser -- &quot;HTTPS&quot; --&gt; waf --&gt; apim --&gt; api
+    browser -. &quot;sign-in&quot; .-&gt; entra
+    apim -. &quot;token validation, JWKS&quot; .-&gt; entra
+    api -- &quot;TLS, MI auth&quot; --&gt; pg
+    api -- &quot;TLS, MI auth&quot; --&gt; st
+    wrk -- &quot;TLS, MI auth&quot; --&gt; pg
+    wrk -- &quot;TLS, MI auth&quot; --&gt; st
+    wrk -- &quot;masked samples only&quot; --&gt; llm
+    api -- &quot;get keys&quot; --&gt; kv
+    api --&gt; audit
+    wrk --&gt; audit</pre></details></section><section class="band" id="signin"><h2>Sign-in</h2><p>OIDC authorization code with PKCE. The token is checked twice: once at APIM, then RBAC per route in the API.</p><div class="dia" data-i="8"><pre class="src">%% Sequence - Sign-in (OIDC auth code + PKCE)
+sequenceDiagram
+    autonumber
+    actor U as User
+    participant SPA as Review Web App
+    participant ID as Entra ID
+    participant APIM as API Management
+    participant API as Onboarding API
+
+    U-&gt;&gt;SPA: Open app
+    SPA-&gt;&gt;ID: Authorize request (code + PKCE challenge)
+    ID-&gt;&gt;U: Sign-in + MFA
+    ID--&gt;&gt;SPA: Authorization code
+    SPA-&gt;&gt;ID: Exchange code + verifier
+    ID--&gt;&gt;SPA: ID token + access token (app roles)
+    SPA-&gt;&gt;APIM: Call API with bearer token
+    APIM-&gt;&gt;APIM: validate-jwt (issuer, audience, expiry)
+    APIM-&gt;&gt;API: Forward request
+    API-&gt;&gt;API: Check app role for endpoint (RBAC)
+    API--&gt;&gt;SPA: Response</pre></div><details><summary>Mermaid source</summary><pre>%% Sequence - Sign-in (OIDC auth code + PKCE)
+sequenceDiagram
+    autonumber
+    actor U as User
+    participant SPA as Review Web App
+    participant ID as Entra ID
+    participant APIM as API Management
+    participant API as Onboarding API
+
+    U-&gt;&gt;SPA: Open app
+    SPA-&gt;&gt;ID: Authorize request (code + PKCE challenge)
+    ID-&gt;&gt;U: Sign-in + MFA
+    ID--&gt;&gt;SPA: Authorization code
+    SPA-&gt;&gt;ID: Exchange code + verifier
+    ID--&gt;&gt;SPA: ID token + access token (app roles)
+    SPA-&gt;&gt;APIM: Call API with bearer token
+    APIM-&gt;&gt;APIM: validate-jwt (issuer, audience, expiry)
+    APIM-&gt;&gt;API: Forward request
+    API-&gt;&gt;API: Check app role for endpoint (RBAC)
+    API--&gt;&gt;SPA: Response</pre></details></section><section class="band" id="cicd"><h2>CI/CD</h2><p>Every PR runs an F1 evaluation gate. Production gets a 10% canary and an automatic rollback if SLOs break.</p><div class="dia" data-i="9"><pre class="src">%% CI/CD - GitHub Actions to Azure Container Apps with Bicep IaC
+flowchart LR
+    classDef step fill:#0078d4,stroke:#005a9e,color:#fff
+    classDef gate fill:#f7b500,stroke:#a87b00,color:#000
+    classDef env fill:#107c10,stroke:#0b5a0b,color:#fff
+    classDef bad fill:#c50f1f,stroke:#8a0a15,color:#fff
+
+    dev[&quot;Developer&lt;br/&gt;feature branch&quot;]:::step --&gt; pr[&quot;Pull request&lt;br/&gt;CODEOWNERS review&quot;]:::gate
+
+    subgraph ci[&quot;CI - every PR&quot;]
+        lint[&quot;Lint + type check&lt;br/&gt;ruff, mypy, eslint, tsc&quot;]:::step
+        unit[&quot;Unit tests&lt;br/&gt;pytest, vitest&quot;]:::step
+        integ[&quot;Integration tests&lt;br/&gt;Postgres + Azurite in containers&quot;]:::step
+        evalr[&quot;Eval gate&lt;br/&gt;F1 on golden set must not drop&quot;]:::gate
+        sast[&quot;Security scans&lt;br/&gt;CodeQL, pip-audit, npm audit,&lt;br/&gt;secret scan, Bicep what-if&quot;]:::gate
+        build[&quot;Build images&lt;br/&gt;SBOM + cosign sign&quot;]:::step
+    end
+
+    pr --&gt; lint --&gt; unit --&gt; integ --&gt; evalr --&gt; sast --&gt; build
+    build --&gt; merge[&quot;Merge to main&quot;]:::gate
+    merge --&gt; acr[&quot;Push to ACR&lt;br/&gt;immutable tag = git sha&quot;]:::step
+    acr --&gt; stg[&quot;Deploy staging&lt;br/&gt;Bicep + new revision&quot;]:::env
+    stg --&gt; smoke[&quot;Smoke + E2E tests&lt;br/&gt;Playwright&quot;]:::gate
+    smoke --&gt; approve[&quot;Manual approval&lt;br/&gt;change record&quot;]:::gate
+    approve --&gt; prod[&quot;Deploy prod&lt;br/&gt;new revision, 10% traffic&quot;]:::env
+    prod --&gt; watch[&quot;Watch SLOs 30 min&lt;br/&gt;error rate, latency, DLQ&quot;]:::gate
+    watch -- &quot;healthy&quot; --&gt; full[&quot;Shift 100% traffic&quot;]:::env
+    watch -- &quot;unhealthy&quot; --&gt; rb[&quot;Rollback&lt;br/&gt;traffic to previous revision&quot;]:::bad</pre></div><details><summary>Mermaid source</summary><pre>%% CI/CD - GitHub Actions to Azure Container Apps with Bicep IaC
+flowchart LR
+    classDef step fill:#0078d4,stroke:#005a9e,color:#fff
+    classDef gate fill:#f7b500,stroke:#a87b00,color:#000
+    classDef env fill:#107c10,stroke:#0b5a0b,color:#fff
+    classDef bad fill:#c50f1f,stroke:#8a0a15,color:#fff
+
+    dev[&quot;Developer&lt;br/&gt;feature branch&quot;]:::step --&gt; pr[&quot;Pull request&lt;br/&gt;CODEOWNERS review&quot;]:::gate
+
+    subgraph ci[&quot;CI - every PR&quot;]
+        lint[&quot;Lint + type check&lt;br/&gt;ruff, mypy, eslint, tsc&quot;]:::step
+        unit[&quot;Unit tests&lt;br/&gt;pytest, vitest&quot;]:::step
+        integ[&quot;Integration tests&lt;br/&gt;Postgres + Azurite in containers&quot;]:::step
+        evalr[&quot;Eval gate&lt;br/&gt;F1 on golden set must not drop&quot;]:::gate
+        sast[&quot;Security scans&lt;br/&gt;CodeQL, pip-audit, npm audit,&lt;br/&gt;secret scan, Bicep what-if&quot;]:::gate
+        build[&quot;Build images&lt;br/&gt;SBOM + cosign sign&quot;]:::step
+    end
+
+    pr --&gt; lint --&gt; unit --&gt; integ --&gt; evalr --&gt; sast --&gt; build
+    build --&gt; merge[&quot;Merge to main&quot;]:::gate
+    merge --&gt; acr[&quot;Push to ACR&lt;br/&gt;immutable tag = git sha&quot;]:::step
+    acr --&gt; stg[&quot;Deploy staging&lt;br/&gt;Bicep + new revision&quot;]:::env
+    stg --&gt; smoke[&quot;Smoke + E2E tests&lt;br/&gt;Playwright&quot;]:::gate
+    smoke --&gt; approve[&quot;Manual approval&lt;br/&gt;change record&quot;]:::gate
+    approve --&gt; prod[&quot;Deploy prod&lt;br/&gt;new revision, 10% traffic&quot;]:::env
+    prod --&gt; watch[&quot;Watch SLOs 30 min&lt;br/&gt;error rate, latency, DLQ&quot;]:::gate
+    watch -- &quot;healthy&quot; --&gt; full[&quot;Shift 100% traffic&quot;]:::env
+    watch -- &quot;unhealthy&quot; --&gt; rb[&quot;Rollback&lt;br/&gt;traffic to previous revision&quot;]:::bad</pre></details></section></main>
+<div class="band"><p style="color:var(--mut);font-size:14px">The Northern Trust figures come from the Microsoft announcement of 9 Nov 2026. Workload and SLO numbers in the written docs are assumptions to confirm.</p></div>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"></script>
+<script>
+{
+  const st=document.getElementById('status');
+  const res=[];
+  (async()=>{
+    if(!window.mermaid){st.textContent='Could not load the diagram library.';return}
+    mermaid.initialize({startOnLoad:false,theme:'default',securityLevel:'strict',flowchart:{htmlLabels:true}});
+    const boxes=[...document.querySelectorAll('.dia')];
+    for(const b of boxes){
+      const code=b.querySelector('.src').textContent;
+      try{const r=await mermaid.render('m'+b.dataset.i,code);b.innerHTML=r.svg;res.push(true)}
+      catch(e){const p=document.createElement('p');p.className='err';p.textContent='Diagram error: '+(e&&e.message||e);b.prepend(p);res.push(false)}
+    }
+    const bad=res.filter(x=>!x).length;
+    st.textContent=bad?bad+' of '+res.length+' diagrams failed to render.':'All '+res.length+' diagrams rendered.';
+    document.body.dataset.rendered=bad?'fail':'ok';
+  })();
+}
+</script>
+</body></html>
