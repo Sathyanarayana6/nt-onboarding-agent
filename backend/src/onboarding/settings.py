@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     anthropic_model: str = "claude-opus-5-5"
 
     auth_mode: Literal["dev_stub", "entra"] = "dev_stub"
-    dev_jwt_secret: str = "dev-only-change-me"  # noqa: S105 - dev stub only; prod check refuses it
+    dev_jwt_secret: str = "dev-only-change-me-not-a-real-secret-0001"  # noqa: S105 - dev stub only; prod check refuses it
 
     max_upload_mb: int = 100
     cors_origins: list[str] = ["http://localhost:5173"]

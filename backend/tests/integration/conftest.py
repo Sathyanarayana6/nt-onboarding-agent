@@ -34,7 +34,7 @@ def _docker_ok() -> bool:
 def pg_url() -> Iterator[str]:
     if not _docker_ok():
         pytest.skip("Docker not available")
-    from testcontainers.postgres import PostgresContainer
+    from testcontainers.community.postgres import PostgresContainer
 
     with PostgresContainer("postgres:16", driver="psycopg") as pg:
         url = pg.get_connection_url()
