@@ -1,3 +1,22 @@
-:root { color-scheme: light dark; font-family: Inter, system-ui, sans-serif; line-height: 1.5; }
+:root {
+  color-scheme: light;
+  font-family: Inter, 'Segoe UI', system-ui, sans-serif;
+  line-height: 1.45;
+  font-size: 14px;
+  --ink: #1b1f24;
+  --muted: #5d6670;
+  --line: #d9dee3;
+  --bg: #f6f7f9;
+  --card: #fff;
+  --accent: #0b5c4f;
+  --accent-ink: #fff;
+  --ok: #1a7f37;
+  --warn: #9a6700;
+  --err: #c50f1f;
+  color: var(--ink);
+  background: var(--bg);
+}
 body { margin: 0; }
-h1 { font-size: 32px; line-height: 1.1; }
+h1 { font-size: 24px; line-height: 1.2; margin: 8px 0; }
+h2 { font-size: 16px; margin: 0 0 8px; }
+button, input, select { font: inherit; }

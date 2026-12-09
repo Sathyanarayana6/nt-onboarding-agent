@@ -13,8 +13,10 @@ from onboarding.api.auth import Perm, Role, User, issue_dev_token, require
 from onboarding.api.deps import blobs, db
 from onboarding.domain.audit.chain import verify_chain
 from onboarding.domain.ingestion.sniff import RejectedFile
+from onboarding.domain.mapping.target import load_target
+from onboarding.domain.review.rules import MakerChecker, NotReady
 from onboarding.ports.blob import BlobStore
-from onboarding.services import cases, mappings
+from onboarding.services import cases, mappings, review
 from onboarding.settings import get_settings
 
 router = APIRouter(prefix="/api/v1")
@@ -26,6 +28,24 @@ class DevTokenIn(BaseModel):
     role: Role
 
 
+class MappingEditIn(BaseModel):
+    fields: dict[str, dict[str, Any]] = Field(max_length=50)
+
+
+class CorrectionIn(BaseModel):
+    changes: dict[str, str | None] = Field(min_length=1, max_length=20)
+    note: str = Field(default="", max_length=1000)
+
+
+class AcceptIn(BaseModel):
+    note: str = Field(min_length=1, max_length=1000)
+
+
+class DecisionIn(BaseModel):
+    decision: Literal["APPROVED", "REJECTED"]
+    comment: str = Field(default="", max_length=1000)
+
+
 class CaseIn(BaseModel):
     client_ref: str = Field(min_length=1, max_length=100)
     prior_custodian: str = Field(min_length=1, max_length=100)
@@ -34,6 +54,11 @@ class CaseIn(BaseModel):
 @router.post("/dev/token")
 def dev_token(body: DevTokenIn) -> dict[str, str]:
     return {"token": issue_dev_token(body.user, body.role), "user": body.user, "role": body.role}
+
+
+@router.get("/target-schema")
+def target_schema(_: Annotated[User, Depends(require(Perm.READ))]) -> dict[str, Any]:
+    return load_target()
 
 
 @router.post("/cases", status_code=status.HTTP_201_CREATED)
@@ -124,7 +149,86 @@ def approve_mapping(
         raise HTTPException(404, str(e)) from e
     except cases.Conflict as e:
         raise HTTPException(409, str(e)) from e
-    except mappings.SameActor as e:
+    except MakerChecker as e:
+        raise HTTPException(403, str(e)) from e
+
+
+@router.put("/files/{file_id}/mapping")
+def edit_mapping(
+    file_id: str,
+    body: MappingEditIn,
+    conn: Conn,
+    store: Annotated[BlobStore, Depends(blobs)],
+    user: Annotated[User, Depends(require(Perm.EDIT_MAPPING))],
+) -> dict[str, Any]:
+    try:
+        return mappings.propose_edit(
+            conn, store, get_settings().blob_container_raw, file_id, user.id, body.fields
+        )
+    except mappings.MappingInvalid as e:
+        raise HTTPException(422, str(e)) from e
+    except cases.NotFound as e:
+        raise HTTPException(404, str(e)) from e
+    except cases.Conflict as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@router.post("/rows/{row_id}/correct")
+def correct_row(
+    row_id: int,
+    body: CorrectionIn,
+    conn: Conn,
+    user: Annotated[User, Depends(require(Perm.CORRECT_ROWS))],
+) -> dict[str, Any]:
+    try:
+        return review.correct_row(conn, row_id, user.id, body.changes, body.note)
+    except cases.NotFound as e:
+        raise HTTPException(404, str(e)) from e
+    except cases.Conflict as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@router.post("/rows/{row_id}/accept")
+def accept_row(
+    row_id: int,
+    body: AcceptIn,
+    conn: Conn,
+    user: Annotated[User, Depends(require(Perm.CORRECT_ROWS))],
+) -> dict[str, Any]:
+    try:
+        return review.accept_row(conn, row_id, user.id, body.note)
+    except cases.NotFound as e:
+        raise HTTPException(404, str(e)) from e
+    except cases.Conflict as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@router.post("/cases/{case_id}/submit")
+def submit_case(
+    case_id: str, conn: Conn, user: Annotated[User, Depends(require(Perm.CORRECT_ROWS))]
+) -> dict[str, Any]:
+    try:
+        return review.submit(conn, case_id, user.id)
+    except cases.NotFound as e:
+        raise HTTPException(404, str(e)) from e
+    except (cases.Conflict, NotReady) as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@router.post("/cases/{case_id}/decision")
+def decide_case(
+    case_id: str,
+    body: DecisionIn,
+    conn: Conn,
+    user: Annotated[User, Depends(require(Perm.APPROVE_GO_LIVE))],
+) -> dict[str, Any]:
+    try:
+        return review.decide(conn, case_id, user.id, body.decision, body.comment)
+    except cases.NotFound as e:
+        raise HTTPException(404, str(e)) from e
+    except cases.Conflict as e:
+        raise HTTPException(409, str(e)) from e
+    except MakerChecker as e:
         raise HTTPException(403, str(e)) from e
 
 

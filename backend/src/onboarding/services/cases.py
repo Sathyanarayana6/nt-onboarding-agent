@@ -57,7 +57,33 @@ def get_case(conn: Connection, case_id: str) -> dict[str, Any]:
         .mappings()
         .all()
     )
-    return {**dict(row), "files": [dict(f) for f in files]}
+    counts = {
+        str(r.file_id): {"ok": r.ok, "warn": r.warn, "error": r.error,
+                         "open_errors": r.error, "open_warnings": r.open_warn}
+        for r in conn.execute(
+            text(
+                "SELECT r.file_id, count(*) FILTER (WHERE flag='OK') AS ok, "
+                "count(*) FILTER (WHERE flag='WARN') AS warn, "
+                "count(*) FILTER (WHERE flag='ERROR') AS error, "
+                "count(*) FILTER (WHERE flag='WARN' AND decision IS NULL) AS open_warn "
+                "FROM staged_row r JOIN source_file f ON f.id = r.file_id "
+                "WHERE f.case_id = CAST(:id AS uuid) GROUP BY r.file_id"
+            ),
+            {"id": case_id},
+        )
+    }  # fmt: skip
+    approvals = (
+        conn.execute(
+            text("SELECT approver, decision, comment, at FROM approval "
+                 "WHERE case_id = CAST(:id AS uuid) ORDER BY at"),
+            {"id": case_id},
+        ).mappings().all()
+    )  # fmt: skip
+    return {
+        **dict(row),
+        "files": [{**dict(f), "rows": counts.get(str(f["id"]))} for f in files],
+        "approvals": [dict(a) for a in approvals],
+    }
 
 
 def list_cases(conn: Connection) -> list[dict[str, Any]]:

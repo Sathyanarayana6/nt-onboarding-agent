@@ -1,0 +1,219 @@
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine
+
+from onboarding.adapters.blob import MemoryBlobStore
+from onboarding.adapters.llm_fake import FakeLLM
+from onboarding.services.pipeline import PipelineDeps
+from onboarding.worker.main import run_once
+
+from .conftest import token
+from .test_intake import DATA
+
+pytestmark = pytest.mark.integration
+API = "/api/v1"
+
+
+def drain(engine: Engine, store: MemoryBlobStore, llm: FakeLLM | None = None) -> None:
+    deps = PipelineDeps(blobs=store, raw_container="raw", llm=llm or FakeLLM())
+    while run_once(engine, deps):
+        pass
+
+
+def setup_case(
+    client: TestClient, engine: Engine, store: MemoryBlobStore, name: str
+) -> tuple[str, str]:
+    ops = token(client, "olivia", "ClientOps")
+    case_id = client.post(f"{API}/cases", json={"client_ref": "P-9", "prior_custodian": "X"},
+                          headers=ops).json()["case_id"]  # fmt: skip
+    with (DATA / name).open("rb") as f:
+        r = client.post(f"{API}/cases/{case_id}/files", files={"file": (name, f)}, headers=ops)
+    file_id = r.json()["file_id"]
+    drain(engine, store)
+    return case_id, file_id
+
+
+def rows(client: TestClient, file_id: str, h: dict[str, str], flag: str = "") -> list[Any]:
+    q = f"?flag={flag}&limit=500" if flag else "?limit=500"
+    return list(client.get(f"{API}/files/{file_id}/rows{q}", headers=h).json())
+
+
+def test_full_review_flow_with_maker_checker(
+    client: TestClient, engine: Engine, store: MemoryBlobStore
+) -> None:
+    case_id, file_id = setup_case(client, engine, store, "custodian_a_transactions.csv")
+    ana = token(client, "ana", "Analyst")
+    ben = token(client, "ben", "Analyst")
+    lead = token(client, "lee", "Lead")
+    lead2 = token(client, "lou", "Lead")
+
+    # Ana edits the proposed mapping (adds a rationale): it becomes a new version she proposed
+    m = client.get(f"{API}/files/{file_id}/mapping", headers=ana).json()
+    fields = {k: {**v, "rationale": "checked against the custodian's spec"}
+              for k, v in m["body"].items()}  # fmt: skip
+    r = client.put(f"{API}/files/{file_id}/mapping", json={"fields": fields}, headers=ana)
+    assert r.status_code == 200, r.text
+    new_id = r.json()["mapping_id"]
+    m2 = client.get(f"{API}/files/{file_id}/mapping", headers=ana).json()
+    assert m2["id"] == new_id and m2["version"] == m["version"] + 1
+    assert m2["proposed_by"] == "ana" and m2["model"] == "human"
+
+    # maker-checker: Ana cannot approve her own edit; Ben can
+    r = client.post(f"{API}/mappings/{new_id}/approve", headers=ana)
+    assert r.status_code == 403
+    assert client.post(f"{API}/mappings/{new_id}/approve", headers=ben).status_code == 200
+    drain(engine, store)
+
+    errors = rows(client, file_id, ana, "ERROR")
+    assert len(errors) == 12
+
+    # ERROR rows cannot be accepted, and the case cannot be submitted yet
+    r = client.post(f"{API}/rows/{errors[0]['id']}/accept", json={"note": "fine"}, headers=ana)
+    assert r.status_code == 409
+    r = client.post(f"{API}/cases/{case_id}/submit", headers=ana)
+    assert r.status_code == 409 and "12 ERROR rows" in r.json()["detail"]
+
+    # a wrong fix stays ERROR; a right fix clears it
+    usx = next(e for e in errors if e["data"]["currency"] == "USX")
+    r = client.post(f"{API}/rows/{usx['id']}/correct",
+                    json={"changes": {"currency": "USZ"}}, headers=ana)  # fmt: skip
+    assert r.json()["flag"] == "ERROR"
+    for e in errors:
+        changes = fix(e)
+        r = client.post(
+            f"{API}/rows/{e['id']}/correct",
+            json={"changes": changes, "note": "per client statement"},
+            headers=ana,
+        )
+        assert r.status_code == 200 and r.json()["flag"] == "OK", (e["reasons"], r.json())
+    assert rows(client, file_id, ana, "ERROR") == []
+
+    case = client.get(f"{API}/cases/{case_id}", headers=ana).json()
+    assert case["files"][0]["rows"]["open_errors"] == 0
+
+    # a lead cannot correct rows (RBAC), Ana submits
+    r = client.post(f"{API}/rows/{usx['id']}/correct", json={"changes": {"fees": "1"}},
+                    headers=lead)  # fmt: skip
+    assert r.status_code == 403
+    assert client.post(f"{API}/cases/{case_id}/submit", headers=ana).status_code == 200
+
+    # rows are frozen once submitted
+    r = client.post(f"{API}/rows/{usx['id']}/correct", json={"changes": {"fees": "1"}},
+                    headers=ana)  # fmt: skip
+    assert r.status_code == 409
+
+    # maker-checker on go-live: Ben approved the mapping, so he is a reviewer;
+    # Lee rejects (comment required), Ana resubmits, Lou approves
+    assert client.post(f"{API}/cases/{case_id}/decision", json={"decision": "REJECTED"},
+                       headers=lead).status_code == 409  # fmt: skip
+    r = client.post(
+        f"{API}/cases/{case_id}/decision",
+        json={"decision": "REJECTED", "comment": "recheck row 1"},
+        headers=lead,
+    )
+    assert r.json()["status"] == "OPEN"
+    assert client.post(f"{API}/cases/{case_id}/submit", headers=ana).status_code == 200
+    r = client.post(f"{API}/cases/{case_id}/decision", json={"decision": "APPROVED"},
+                    headers=lead2)  # fmt: skip
+    assert r.status_code == 200 and r.json()["status"] == "APPROVED"
+
+    audit = client.get(f"{API}/audit?case_id={case_id}", headers=lead).json()
+    actions = [e["action"] for e in audit["events"]]
+    for a in ["MAPPING_EDITED", "MAPPING_APPROVED", "TRANSFORM_COMPLETED", "ROW_CORRECTED",
+              "CASE_SUBMITTED", "CASE_REJECTED", "CASE_APPROVED"]:  # fmt: skip
+        assert a in actions, a
+    assert audit["chain_broken_at"] is None
+
+
+def test_lead_who_reviewed_cannot_approve_go_live(
+    client: TestClient, engine: Engine, store: MemoryBlobStore
+) -> None:
+    """The plan's done-when: an API test proving maker-checker rejects self-approval."""
+    case_id, file_id = setup_case(client, engine, store, "custodian_b_umsaetze.csv")
+    ana = token(client, "ana", "Analyst")
+    lee = token(client, "lee", "Lead")
+    mapping_id = client.get(f"{API}/files/{file_id}/mapping", headers=ana).json()["id"]
+    # Lee (a lead) approves the mapping, so Lee has reviewed this case
+    assert client.post(f"{API}/mappings/{mapping_id}/approve", headers=lee).status_code == 200
+    drain(engine, store)
+    for e in rows(client, file_id, ana, "ERROR"):
+        r = client.post(f"{API}/rows/{e['id']}/correct", json={"changes": fix(e)}, headers=ana)
+        assert r.json()["flag"] == "OK", r.json()
+    assert client.post(f"{API}/cases/{case_id}/submit", headers=ana).status_code == 200
+    r = client.post(f"{API}/cases/{case_id}/decision", json={"decision": "APPROVED"},
+                    headers=lee)  # fmt: skip
+    assert r.status_code == 403 and "did not review" in r.json()["detail"]
+
+
+def test_mapping_edit_rules(client: TestClient, engine: Engine, store: MemoryBlobStore) -> None:
+    _, file_id = setup_case(client, engine, store, "custodian_c_txns.xlsx")
+    ana = token(client, "ana", "Analyst")
+    body = client.get(f"{API}/files/{file_id}/mapping", headers=ana).json()["body"]
+    bad = {**body, "currency": {"source": "CcyAmt", "ops": [
+        {"op": "lookup", "table": {"USX": "USD"}}]}}  # fmt: skip
+    r = client.put(f"{API}/files/{file_id}/mapping", json={"fields": bad}, headers=ana)
+    assert r.status_code == 422 and "lookup is only allowed" in r.json()["detail"]
+    ops = token(client, "olivia", "ClientOps")
+    r = client.put(f"{API}/files/{file_id}/mapping", json={"fields": body}, headers=ops)
+    assert r.status_code == 403
+
+
+def test_hand_mapping_after_llm_failure(
+    client: TestClient, engine: Engine, store: MemoryBlobStore
+) -> None:
+    ops = token(client, "olivia", "ClientOps")
+    case_id = client.post(f"{API}/cases", json={"client_ref": "P-1", "prior_custodian": "A"},
+                          headers=ops).json()["case_id"]  # fmt: skip
+    name = "custodian_a_transactions.csv"
+    with (DATA / name).open("rb") as f:
+        file_id = client.post(f"{API}/cases/{case_id}/files", files={"file": (name, f)},
+                              headers=ops).json()["file_id"]  # fmt: skip
+    drain(engine, store, FakeLLM(fail_times=99))
+    assert client.get(f"{API}/files/{file_id}", headers=ops).json()["status"] == (
+        "NEEDS_MANUAL_MAPPING"
+    )
+    import json
+
+    golden = json.loads((DATA / "golden" / "mappings.json").read_text(encoding="utf-8"))
+    ana = token(client, "ana", "Analyst")
+    r = client.put(f"{API}/files/{file_id}/mapping", json={"fields": golden["custodian_a"]},
+                   headers=ana)  # fmt: skip
+    assert r.status_code == 200, r.text
+    f = client.get(f"{API}/files/{file_id}", headers=ops).json()
+    assert f["status"] == "MAPPING_PROPOSED"
+
+
+def fix(e: dict[str, Any]) -> dict[str, str]:
+    """What an analyst would type after checking the client's statement."""
+    d = e["data"]
+    reasons = " ".join(e["reasons"])
+    if "currency" in reasons:
+        return {"currency": "USD" if d["currency"] == "USX" else d["currency"]}
+    if "settlement" in reasons:
+        trade = d["trade_date"]
+        y, mth, day = (int(x) for x in trade.split("-"))
+        import datetime as dt
+
+        return {"settle_date": (dt.date(y, mth, day) + dt.timedelta(days=2)).isoformat()}
+    if "security_id" in reasons:
+        from onboarding.domain.validation.identifiers import (
+            cusip_check_digit,
+            isin_check_digit,
+        )
+
+        sid = d["security_id"]
+        digit = isin_check_digit(sid[:11]) if d["security_id_type"] == "ISIN" else (
+            cusip_check_digit(sid[:8]))  # fmt: skip
+        return {"security_id": sid[:-1] + digit}
+    if "amounts" in reasons:
+        from decimal import Decimal
+
+        gross = (Decimal(d["quantity"]) * Decimal(d["price"])).quantize(Decimal("0.01"))
+        fees = Decimal(d["fees"])
+        net = gross + fees if d["txn_type"] == "BUY" else gross - fees
+        return {"gross_amount": str(gross), "net_amount": str(net)}
+    raise AssertionError(reasons)

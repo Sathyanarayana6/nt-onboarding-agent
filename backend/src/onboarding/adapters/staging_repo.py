@@ -11,19 +11,26 @@ from sqlalchemy import Connection, text
 from onboarding.domain.staging import StagedRow
 
 
+class DecisionsExist(RuntimeError):
+    """Analysts already corrected or accepted rows of this file; never discard that work."""
+
+
 def replace_rows(conn: Connection, file_id: str, rows: list[StagedRow]) -> int:
     """Delete any earlier staging of this file (re-transform), then COPY the new rows in.
 
+    Refuses if analysts already made row decisions: those are kept, not silently dropped.
     Runs inside the caller's transaction, so a crash leaves the old rows untouched.
     """
     params = {"f": file_id}
-    conn.execute(
+    decided = conn.execute(
         text(
-            "DELETE FROM row_decision WHERE row_id IN "
-            "(SELECT id FROM staged_row WHERE file_id = CAST(:f AS uuid))"
+            "SELECT count(*) FROM row_decision d JOIN staged_row r ON r.id = d.row_id "
+            "WHERE r.file_id = CAST(:f AS uuid)"
         ),
         params,
-    )
+    ).scalar_one()
+    if decided:
+        raise DecisionsExist(f"file {file_id} has {decided} row decisions")
     conn.execute(text("DELETE FROM staged_row WHERE file_id = CAST(:f AS uuid)"), params)
     raw: Any = conn.connection.driver_connection  # psycopg connection, same transaction
     with (
