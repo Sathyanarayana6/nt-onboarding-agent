@@ -36,7 +36,7 @@ export function ExceptionGrid({
   const editable = can.correctRows(session.role)
 
   const load = useCallback(async () => {
-    const [t, all] = await Promise.all([api.target(), api.rows(fileId)])
+    const [t, all] = await Promise.all([api.target(), api.allRows(fileId)])
     setFields(t.fields.map((f) => f.name))
     setRows(all.map(flatten))
   }, [fileId])

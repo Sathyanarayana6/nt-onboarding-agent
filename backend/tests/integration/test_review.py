@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine
+from sqlalchemy import Engine, text
 
 from onboarding.adapters.blob import MemoryBlobStore
 from onboarding.adapters.llm_fake import FakeLLM
@@ -217,3 +218,96 @@ def fix(e: dict[str, Any]) -> dict[str, str]:
         net = gross + fees if d["txn_type"] == "BUY" else gross - fees
         return {"gross_amount": str(gross), "net_amount": str(net)}
     raise AssertionError(reasons)
+
+
+def _clear_errors(client: TestClient, file_id: str, h: dict[str, str]) -> None:
+    for e in rows(client, file_id, h, "ERROR"):
+        r = client.post(f"{API}/rows/{e['id']}/correct", json={"changes": fix(e)}, headers=h)
+        assert r.json()["flag"] == "OK", r.json()
+
+
+def _approve_mapping(client: TestClient, file_id: str, h: dict[str, str]) -> None:
+    mid = client.get(f"{API}/files/{file_id}/mapping", headers=h).json()["id"]
+    assert client.post(f"{API}/mappings/{mid}/approve", headers=h).status_code == 200
+
+
+def test_submitted_and_approved_cases_are_frozen(
+    client: TestClient, engine: Engine, store: MemoryBlobStore
+) -> None:
+    case_id, file_id = setup_case(client, engine, store, "custodian_c_txns.xlsx")
+    ops = token(client, "olivia", "ClientOps")
+    ana = token(client, "ana", "Analyst")
+    lou = token(client, "lou", "Lead")
+    _approve_mapping(client, file_id, ana)
+    drain(engine, store)
+    _clear_errors(client, file_id, ana)
+    body = client.get(f"{API}/files/{file_id}/mapping", headers=ana).json()["body"]
+    assert client.post(f"{API}/cases/{case_id}/submit", headers=ana).status_code == 200
+
+    def frozen() -> None:
+        name = "custodian_a_transactions.csv"
+        with (DATA / name).open("rb") as f:
+            r = client.post(f"{API}/cases/{case_id}/files", files={"file": (name, f)}, headers=ops)
+        assert r.status_code == 409, r.text
+        r = client.put(f"{API}/files/{file_id}/mapping", json={"fields": body}, headers=ana)
+        assert r.status_code == 409, r.text
+
+    frozen()
+    assert client.post(f"{API}/cases/{case_id}/decision", json={"decision": "APPROVED"},
+                       headers=lou).status_code == 200  # fmt: skip
+    frozen()
+    assert len(rows(client, file_id, ana)) == 400  # staged rows untouched
+
+
+def test_approval_rechecks_readiness(
+    client: TestClient, engine: Engine, store: MemoryBlobStore
+) -> None:
+    """If a case changed after submission (here forced in the DB), go-live is refused."""
+    case_id, file_id = setup_case(client, engine, store, "custodian_c_txns.xlsx")
+    ana = token(client, "ana", "Analyst")
+    _approve_mapping(client, file_id, ana)
+    drain(engine, store)
+    _clear_errors(client, file_id, ana)
+    assert client.post(f"{API}/cases/{case_id}/submit", headers=ana).status_code == 200
+    with engine.begin() as c:
+        c.execute(text("UPDATE staged_row SET flag='ERROR' WHERE row_no = 1 "
+                       "AND file_id = CAST(:f AS uuid)"), {"f": file_id})  # fmt: skip
+    r = client.post(f"{API}/cases/{case_id}/decision", json={"decision": "APPROVED"},
+                    headers=token(client, "lou", "Lead"))  # fmt: skip
+    assert r.status_code == 409 and "1 ERROR rows" in r.json()["detail"]
+
+
+def test_warnings_must_be_accepted_before_submit(
+    client: TestClient, engine: Engine, store: MemoryBlobStore
+) -> None:
+    """A long settlement (20 days) is a WARN: it blocks submit until accepted with a note."""
+    lines = (DATA / "custodian_a_transactions.csv").read_text(encoding="utf-8").splitlines()
+    head, first = lines[0].split(","), lines[1].split(",")
+    t, s = head.index("Trade Date"), head.index("Settlement Date")
+    mm, dd, yyyy = first[t].split("/")
+    late = dt.date(int(yyyy), int(mm), int(dd)) + dt.timedelta(days=20)
+    first[s] = late.strftime("%m/%d/%Y")
+    data = "\n".join([lines[0], ",".join(first), *lines[2:]]) + "\n"
+
+    ops = token(client, "olivia", "ClientOps")
+    ana = token(client, "ana", "Analyst")
+    case_id = client.post(f"{API}/cases", json={"client_ref": "P-W", "prior_custodian": "A"},
+                          headers=ops).json()["case_id"]  # fmt: skip
+    r = client.post(f"{API}/cases/{case_id}/files",
+                    files={"file": ("late.csv", data.encode())}, headers=ops)  # fmt: skip
+    file_id = r.json()["file_id"]
+    drain(engine, store)
+    _approve_mapping(client, file_id, ana)
+    drain(engine, store)
+    _clear_errors(client, file_id, ana)
+
+    (warn,) = rows(client, file_id, ana, "WARN")
+    assert warn["row_no"] == 1 and warn["reasons"][0].startswith("settlement: settles 2")
+    r = client.post(f"{API}/cases/{case_id}/submit", headers=ana)
+    assert r.status_code == 409 and "1 WARN rows" in r.json()["detail"]
+    r = client.post(f"{API}/rows/{warn['id']}/accept", json={"note": ""}, headers=ana)
+    assert r.status_code == 422  # note is required
+    r = client.post(f"{API}/rows/{warn['id']}/accept",
+                    json={"note": "client confirmed delayed settlement"}, headers=ana)  # fmt: skip
+    assert r.status_code == 200 and r.json()["decision"] == "ACCEPTED"
+    assert client.post(f"{API}/cases/{case_id}/submit", headers=ana).status_code == 200

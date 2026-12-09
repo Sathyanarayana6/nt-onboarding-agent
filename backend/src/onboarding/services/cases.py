@@ -111,7 +111,15 @@ def add_file(
     data: bytes,
     max_bytes: int,
 ) -> dict[str, str]:
-    get_case(conn, case_id)  # 404 if missing
+    # FOR SHARE: a concurrent submit (FOR UPDATE) waits for this upload, or this waits for it.
+    status = conn.execute(
+        text("SELECT status FROM onboarding_case WHERE id = CAST(:id AS uuid) FOR SHARE"),
+        {"id": case_id},
+    ).scalar()
+    if status is None:
+        raise NotFound(f"case {case_id}")
+    if status != "OPEN":
+        raise Conflict(f"case is {status}; files can only be added to an OPEN case")
     s = sniff(data, max_bytes)
     dup = conn.execute(
         text("SELECT id FROM source_file WHERE case_id = CAST(:c AS uuid) AND sha256 = :h"),

@@ -83,14 +83,17 @@ def propose_edit(
     f = conn.execute(
         text(
             "SELECT f.case_id, f.kind, f.blob_name, f.header_fingerprint, f.status, "
-            "c.prior_custodian, p.body AS profile FROM source_file f "
+            "c.prior_custodian, c.status AS case_status, p.body AS profile FROM source_file f "
             "JOIN onboarding_case c ON c.id = f.case_id "
-            "JOIN profile p ON p.file_id = f.id WHERE f.id = CAST(:id AS uuid) FOR UPDATE OF f"
+            "JOIN profile p ON p.file_id = f.id WHERE f.id = CAST(:id AS uuid) "
+            "FOR UPDATE OF f FOR SHARE OF c"
         ),
         {"id": file_id},
     ).first()
     if f is None:
         raise NotFound(f"profiled file {file_id}")
+    if f.case_status != "OPEN":
+        raise Conflict(f"case is {f.case_status}; its mappings can no longer be changed")
     if f.status not in ("MAPPING_PROPOSED", "NEEDS_MANUAL_MAPPING", "MAPPING_APPROVED",
                         "IN_REVIEW"):  # fmt: skip
         raise Conflict(f"file is {f.status}; its mapping can no longer be changed")

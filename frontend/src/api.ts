@@ -122,8 +122,17 @@ export const api = {
   editMapping: (fileId: string, fields: Record<string, FieldSpec>) =>
     call<{ mapping_id: string; warnings: string[] }>('PUT', `/files/${fileId}/mapping`, { fields }),
   approveMapping: (id: string) => call<{ files_queued: string[] }>('POST', `/mappings/${id}/approve`),
-  rows: (fileId: string, flag?: Flag) =>
-    call<Row[]>('GET', `/files/${fileId}/rows?limit=500${flag ? `&flag=${flag}` : ''}`),
+  rows: (fileId: string, flag?: Flag, offset = 0) =>
+    call<Row[]>('GET', `/files/${fileId}/rows?limit=500&offset=${offset}${flag ? `&flag=${flag}` : ''}`),
+  /** Every row of a file, 500 per request, so nothing past the first page is hidden. */
+  allRows: async (fileId: string): Promise<Row[]> => {
+    const out: Row[] = []
+    for (;;) {
+      const page = await api.rows(fileId, undefined, out.length)
+      out.push(...page)
+      if (page.length < 500) return out
+    }
+  },
   correct: (rowId: number, changes: Record<string, string | null>, note = '') =>
     call<{ flag: Flag; reasons: string[]; data: Record<string, string | null> }>('POST', `/rows/${rowId}/correct`, {
       changes,

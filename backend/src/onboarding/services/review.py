@@ -28,7 +28,7 @@ def _row(conn: Connection, row_id: int) -> Any:
             "SELECT r.id, r.file_id, r.row_no, r.data, r.flag, r.reasons, r.decision, "
             "f.case_id, c.status AS case_status FROM staged_row r "
             "JOIN source_file f ON f.id = r.file_id JOIN onboarding_case c ON c.id = f.case_id "
-            "WHERE r.id = :id FOR UPDATE OF r"
+            "WHERE r.id = :id FOR UPDATE OF r FOR SHARE OF c"
         ),
         {"id": row_id},
     ).first()
@@ -185,6 +185,8 @@ def decide(
     if c.status != "READY_FOR_APPROVAL":
         raise Conflict(f"case is {c.status}; only submitted cases can be decided")
     check_go_live_approver(actor, reviewers(conn, case_id))
+    if decision == "APPROVED":
+        check_ready(progress(conn, case_id))  # nothing may have changed since submission
     if decision == "REJECTED" and not comment.strip():
         raise Conflict("a rejection needs a comment saying what to fix")
     conn.execute(

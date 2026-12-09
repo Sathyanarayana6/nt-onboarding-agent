@@ -226,7 +226,7 @@ def decide_case(
         return review.decide(conn, case_id, user.id, body.decision, body.comment)
     except cases.NotFound as e:
         raise HTTPException(404, str(e)) from e
-    except cases.Conflict as e:
+    except (cases.Conflict, NotReady) as e:
         raise HTTPException(409, str(e)) from e
     except MakerChecker as e:
         raise HTTPException(403, str(e)) from e
