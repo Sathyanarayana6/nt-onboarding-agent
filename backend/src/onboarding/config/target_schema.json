@@ -1,0 +1,20 @@
+{
+  "name": "standard_transaction",
+  "version": 1,
+  "description": "Illustrative standard transaction format. Replace with the real reporting schema when it is known (open question Q-1).",
+  "fields": [
+    {"name": "account_id",       "type": "string",  "required": true,  "description": "Client account identifier at the prior custodian"},
+    {"name": "trade_date",       "type": "date",    "required": true,  "description": "Trade date, ISO 8601"},
+    {"name": "settle_date",      "type": "date",    "required": true,  "description": "Settlement date, ISO 8601"},
+    {"name": "txn_type",         "type": "enum",    "required": true,  "values": ["BUY", "SELL", "DIV", "INT", "FEE"], "description": "Transaction type"},
+    {"name": "security_id",      "type": "string",  "required": true,  "description": "ISIN or CUSIP"},
+    {"name": "security_id_type", "type": "enum",    "required": true,  "values": ["ISIN", "CUSIP"], "description": "Which identifier scheme security_id uses"},
+    {"name": "quantity",         "type": "decimal", "required": true,  "description": "Units, always positive; direction comes from txn_type"},
+    {"name": "price",            "type": "decimal", "required": true,  "description": "Price per unit in trade currency"},
+    {"name": "gross_amount",     "type": "decimal", "required": true,  "description": "Quantity x price (or cash amount for DIV/INT/FEE), positive"},
+    {"name": "fees",             "type": "decimal", "required": true,  "description": "Commission and fees, positive, 0 if none"},
+    {"name": "net_amount",       "type": "decimal", "required": true,  "description": "Gross plus fees for BUY, gross minus fees otherwise, positive"},
+    {"name": "currency",         "type": "string",  "required": true,  "description": "ISO 4217 code"},
+    {"name": "external_ref",     "type": "string",  "required": true,  "description": "Prior custodian's transaction reference, unique per file"}
+  ]
+}
