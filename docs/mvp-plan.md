@@ -15,7 +15,7 @@ Build a working demo of the architecture in `docs/architecture/` that runs local
 | Docker Compose: `web`, `api`, `worker`, `postgres`, `azurite` | Azure deployment, Bicep, Front Door, APIM |
 | Postgres queue (`SKIP LOCKED`) + outbox | Service Bus |
 | Dev auth stub: pick a user and role in the UI, signed dev JWT | Entra ID |
-| Claude via the Anthropic API (`claude-sonnet-5-5`), structured output | Foundry hosting |
+| Claude via the Anthropic API (`claude-opus-5-5`, configurable), structured output | Foundry hosting |
 | CSV + XLSX input (≤ 100k rows) | 5M-row files, Parquet conversion |
 | 3 synthetic custodian formats + a golden labelled set | Real client data |
 | Validation rules: ISIN check digit, ISO 4217, dates, trade ≤ settle, qty × price ≈ amount | Cash/position reconciliation against opening balances |

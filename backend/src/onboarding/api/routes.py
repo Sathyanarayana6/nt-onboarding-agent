@@ -104,6 +104,16 @@ def get_profile(
         raise HTTPException(404, str(e)) from e
 
 
+@router.get("/files/{file_id}/mapping")
+def get_mapping(
+    file_id: str, conn: Conn, _: Annotated[User, Depends(require(Perm.READ))]
+) -> dict[str, Any]:
+    try:
+        return cases.get_mapping(conn, file_id)
+    except cases.NotFound as e:
+        raise HTTPException(404, str(e)) from e
+
+
 @router.get("/audit")
 def audit(
     conn: Conn,

@@ -12,6 +12,7 @@ from sqlalchemy import Engine
 from onboarding.adapters import queue_pg
 from onboarding.adapters.blob import AzureBlobStore
 from onboarding.adapters.db import get_engine
+from onboarding.adapters.llm_factory import build_llm
 from onboarding.services.pipeline import STEPS, PipelineDeps
 from onboarding.settings import get_settings
 
@@ -47,6 +48,7 @@ def run() -> None:
             s.blob_connection_string, [s.blob_container_raw, s.blob_container_exports]
         ),
         raw_container=s.blob_container_raw,
+        llm=build_llm(s),
     )
     engine = get_engine()
     stopping = False

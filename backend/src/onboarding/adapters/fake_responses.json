@@ -1,0 +1,510 @@
+{
+ "a30dc15f0a00d3be": {
+  "fields": [
+   {
+    "target": "account_id",
+    "source": "Account Number",
+    "ops": [],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "trade_date",
+    "source": "Trade Date",
+    "ops": [
+     {
+      "op": "parse_date",
+      "format": "%m/%d/%Y"
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "settle_date",
+    "source": "Settlement Date",
+    "ops": [
+     {
+      "op": "parse_date",
+      "format": "%m/%d/%Y"
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "txn_type",
+    "source": "Transaction Type",
+    "ops": [
+     {
+      "op": "lookup",
+      "table": [
+       {
+        "from": "Buy",
+        "to": "BUY"
+       },
+       {
+        "from": "Sell",
+        "to": "SELL"
+       },
+       {
+        "from": "Dividend",
+        "to": "DIV"
+       },
+       {
+        "from": "Interest",
+        "to": "INT"
+       },
+       {
+        "from": "Fee",
+        "to": "FEE"
+       }
+      ]
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "security_id",
+    "source": "ISIN",
+    "ops": [],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "security_id_type",
+    "source": null,
+    "ops": [
+     {
+      "op": "constant",
+      "value": "ISIN"
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "quantity",
+    "source": "Quantity",
+    "ops": [
+     {
+      "op": "to_decimal",
+      "decimal_sep": "."
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "price",
+    "source": "Price",
+    "ops": [
+     {
+      "op": "to_decimal",
+      "decimal_sep": "."
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "gross_amount",
+    "source": "Gross Amount",
+    "ops": [
+     {
+      "op": "to_decimal",
+      "decimal_sep": "."
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "fees",
+    "source": "Commission",
+    "ops": [
+     {
+      "op": "to_decimal",
+      "decimal_sep": "."
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "net_amount",
+    "source": "Net Amount",
+    "ops": [
+     {
+      "op": "to_decimal",
+      "decimal_sep": "."
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "currency",
+    "source": "Currency",
+    "ops": [],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "external_ref",
+    "source": "Reference",
+    "ops": [],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   }
+  ],
+  "unmapped_source_columns": []
+ },
+ "fc3e79ea224fa384": {
+  "fields": [
+   {
+    "target": "account_id",
+    "source": "Konto",
+    "ops": [],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "trade_date",
+    "source": "Handelstag",
+    "ops": [
+     {
+      "op": "parse_date",
+      "format": "%d.%m.%Y"
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "settle_date",
+    "source": "Valuta",
+    "ops": [
+     {
+      "op": "parse_date",
+      "format": "%d.%m.%Y"
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "txn_type",
+    "source": "Buchungsart",
+    "ops": [
+     {
+      "op": "lookup",
+      "table": [
+       {
+        "from": "KAUF",
+        "to": "BUY"
+       },
+       {
+        "from": "VERKAUF",
+        "to": "SELL"
+       },
+       {
+        "from": "DIVIDENDE",
+        "to": "DIV"
+       },
+       {
+        "from": "ZINS",
+        "to": "INT"
+       },
+       {
+        "from": "GEBUEHR",
+        "to": "FEE"
+       }
+      ]
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "security_id",
+    "source": "ISIN",
+    "ops": [],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "security_id_type",
+    "source": null,
+    "ops": [
+     {
+      "op": "constant",
+      "value": "ISIN"
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "quantity",
+    "source": "Stueck",
+    "ops": [
+     {
+      "op": "to_decimal",
+      "decimal_sep": ","
+     },
+     {
+      "op": "abs"
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "price",
+    "source": "Kurs",
+    "ops": [
+     {
+      "op": "to_decimal",
+      "decimal_sep": ","
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "gross_amount",
+    "source": "Betrag",
+    "ops": [
+     {
+      "op": "to_decimal",
+      "decimal_sep": ","
+     },
+     {
+      "op": "abs"
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "fees",
+    "source": "Gebuehren",
+    "ops": [
+     {
+      "op": "to_decimal",
+      "decimal_sep": ","
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "net_amount",
+    "source": "Nettobetrag",
+    "ops": [
+     {
+      "op": "to_decimal",
+      "decimal_sep": ","
+     },
+     {
+      "op": "abs"
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "currency",
+    "source": "Waehrung",
+    "ops": [],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "external_ref",
+    "source": "Referenz",
+    "ops": [],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   }
+  ],
+  "unmapped_source_columns": []
+ },
+ "e7b63186c4639040": {
+  "fields": [
+   {
+    "target": "account_id",
+    "source": "AcctNo",
+    "ops": [],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "trade_date",
+    "source": "TrdDt",
+    "ops": [
+     {
+      "op": "parse_date",
+      "format": "%Y%m%d"
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "settle_date",
+    "source": "SetDt",
+    "ops": [
+     {
+      "op": "parse_date",
+      "format": "%Y%m%d"
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "txn_type",
+    "source": "TxnCd",
+    "ops": [
+     {
+      "op": "lookup",
+      "table": [
+       {
+        "from": "B",
+        "to": "BUY"
+       },
+       {
+        "from": "S",
+        "to": "SELL"
+       },
+       {
+        "from": "DV",
+        "to": "DIV"
+       },
+       {
+        "from": "IN",
+        "to": "INT"
+       },
+       {
+        "from": "FE",
+        "to": "FEE"
+       }
+      ]
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "security_id",
+    "source": "CUSIP",
+    "ops": [],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "security_id_type",
+    "source": null,
+    "ops": [
+     {
+      "op": "constant",
+      "value": "CUSIP"
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "quantity",
+    "source": "Qty",
+    "ops": [
+     {
+      "op": "to_decimal",
+      "decimal_sep": "."
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "price",
+    "source": "Px",
+    "ops": [
+     {
+      "op": "to_decimal",
+      "decimal_sep": "."
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "gross_amount",
+    "source": "CcyAmt",
+    "ops": [
+     {
+      "op": "split",
+      "sep": " ",
+      "index": 1
+     },
+     {
+      "op": "to_decimal",
+      "decimal_sep": "."
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "fees",
+    "source": "Fee",
+    "ops": [
+     {
+      "op": "to_decimal",
+      "decimal_sep": "."
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "net_amount",
+    "source": "NetAmt",
+    "ops": [
+     {
+      "op": "to_decimal",
+      "decimal_sep": "."
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "currency",
+    "source": "CcyAmt",
+    "ops": [
+     {
+      "op": "split",
+      "sep": " ",
+      "index": 0
+     }
+    ],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   },
+   {
+    "target": "external_ref",
+    "source": "Ref",
+    "ops": [],
+    "confidence": 0.95,
+    "rationale": "canned reply from golden set"
+   }
+  ],
+  "unmapped_source_columns": [
+   "Comment"
+  ]
+ }
+}

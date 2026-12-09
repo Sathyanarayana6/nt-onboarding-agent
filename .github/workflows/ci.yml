@@ -20,6 +20,7 @@ jobs:
       - run: uv run mypy
       - run: uv run lint-imports
       # Integration tests use Testcontainers (Docker is available on ubuntu runners).
+      - run: uv run python ../data/synthetic/generate.py
       - run: uv run pytest -q
       - name: Eval gate (F1 on golden set)
         if: hashFiles('backend/eval/run_eval.py') != ''

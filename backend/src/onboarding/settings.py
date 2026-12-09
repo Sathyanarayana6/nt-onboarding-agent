@@ -22,7 +22,7 @@ class Settings(BaseSettings):
 
     llm_provider: Literal["fake", "anthropic"] = "fake"
     anthropic_api_key: str = ""
-    anthropic_model: str = "claude-sonnet-5-5"
+    anthropic_model: str = "claude-opus-5-5"
 
     auth_mode: Literal["dev_stub", "entra"] = "dev_stub"
     dev_jwt_secret: str = "dev-only-change-me"  # noqa: S105 - dev stub only; prod check refuses it

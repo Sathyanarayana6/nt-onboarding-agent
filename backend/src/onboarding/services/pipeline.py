@@ -5,27 +5,43 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import Connection, text
 
-from onboarding.adapters import audit_repo
+from onboarding.adapters import audit_repo, queue_pg
+from onboarding.domain.mapping import masking, prompt
+from onboarding.domain.mapping.spec import MappingInvalid, llm_output_schema, normalize, preview
+from onboarding.domain.mapping.target import load_target
 from onboarding.domain.profiling.profiler import profile, read_table
 from onboarding.ports.blob import BlobStore
+from onboarding.ports.llm import LLMError, LLMPort
 
 WORKER = "system:worker"
+AGENT = "system:mapping-agent"
+PREVIEW_ROWS = 5
 
 
 @dataclass
 class PipelineDeps:
     blobs: BlobStore
     raw_container: str
+    llm: LLMPort
+
+
+def _file(conn: Connection, file_id: str) -> Any:
+    return conn.execute(
+        text(
+            "SELECT f.case_id, f.kind, f.blob_name, f.header_fingerprint, c.prior_custodian "
+            "FROM source_file f JOIN onboarding_case c ON c.id = f.case_id "
+            "WHERE f.id = CAST(:id AS uuid)"
+        ),
+        {"id": file_id},
+    ).one()
 
 
 def step_profile(conn: Connection, deps: PipelineDeps, file_id: str) -> None:
-    f = conn.execute(
-        text("SELECT case_id, kind, blob_name FROM source_file WHERE id = CAST(:id AS uuid)"),
-        {"id": file_id},
-    ).one()
+    f = _file(conn, file_id)
     df = read_table(deps.blobs.get(deps.raw_container, f.blob_name), f.kind)
     p = profile(df)
     conn.execute(
@@ -46,7 +62,80 @@ def step_profile(conn: Connection, deps: PipelineDeps, file_id: str) -> None:
         conn, WORKER, "PROFILE_COMPLETED", "file", file_id,
         {"case_id": str(f.case_id), "rows": p["row_count"], "columns": len(p["columns"])},
     )  # fmt: skip
+    queue_pg.enqueue(conn, file_id, "map")
+
+
+def _set_file(conn: Connection, file_id: str, status: str, mapping_id: str | None) -> None:
+    conn.execute(
+        text(
+            "UPDATE source_file SET status=:s, mapping_id=CAST(:m AS uuid) "
+            "WHERE id = CAST(:id AS uuid)"
+        ),
+        {"s": status, "m": mapping_id, "id": file_id},
+    )
+
+
+def step_map(conn: Connection, deps: PipelineDeps, file_id: str) -> None:
+    """Reuse an approved mapping for this layout, else ask the LLM for a proposal.
+
+    LLM failure or an invalid proposal does not fail the job: the file moves to
+    NEEDS_MANUAL_MAPPING and an analyst maps it by hand.
+    """
+    f = _file(conn, file_id)
+    case = {"case_id": str(f.case_id)}
+    reuse = conn.execute(
+        text(
+            "SELECT id, version FROM mapping WHERE header_fingerprint=:h AND status='APPROVED' "
+            "ORDER BY version DESC LIMIT 1"
+        ),
+        {"h": f.header_fingerprint},
+    ).first()
+    if reuse is not None:
+        _set_file(conn, file_id, "MAPPING_APPROVED", str(reuse.id))
+        audit_repo.append(
+            conn, WORKER, "MAPPING_REUSED", "file", file_id,
+            {**case, "mapping_id": str(reuse.id), "version": reuse.version},
+        )  # fmt: skip
+        return
+
+    p = conn.execute(
+        text("SELECT body FROM profile WHERE file_id = CAST(:id AS uuid)"), {"id": file_id}
+    ).scalar_one()
+    target = load_target()
+    try:
+        reply = deps.llm.propose_mapping(
+            prompt.build(masking.mask_profile(p), target), llm_output_schema(target)
+        )
+        body, warnings = normalize(reply, p, target)
+    except (LLMError, MappingInvalid) as e:
+        _set_file(conn, file_id, "NEEDS_MANUAL_MAPPING", None)
+        audit_repo.append(
+            conn, AGENT, "MAPPING_FAILED", "file", file_id,
+            {**case, "reason": f"{type(e).__name__}: {e}"[:500], "model": deps.llm.model},
+        )  # fmt: skip
+        return
+
+    df = read_table(deps.blobs.get(deps.raw_container, f.blob_name), f.kind)
+    sample = df.head(PREVIEW_ROWS).to_dicts()
+    pv = {"rows": preview(body, sample), "warnings": warnings}
+    mapping_id = conn.execute(
+        text(
+            "INSERT INTO mapping (custodian, header_fingerprint, version, status, body, preview, "
+            "model, prompt_version, proposed_by) "
+            "SELECT :c, :h, COALESCE(MAX(version), 0) + 1, 'PROPOSED', CAST(:b AS jsonb), "
+            "CAST(:p AS jsonb), :m, :pv, :by FROM mapping WHERE header_fingerprint = :h "
+            "RETURNING id"
+        ),
+        {"c": f.prior_custodian, "h": f.header_fingerprint, "b": json.dumps(body),
+         "p": json.dumps(pv), "m": deps.llm.model, "pv": prompt.PROMPT_VERSION, "by": AGENT},
+    ).scalar_one()  # fmt: skip
+    _set_file(conn, file_id, "MAPPING_PROPOSED", str(mapping_id))
+    audit_repo.append(
+        conn, AGENT, "MAPPING_PROPOSED", "mapping", str(mapping_id),
+        {**case, "file_id": file_id, "model": deps.llm.model,
+         "prompt_version": prompt.PROMPT_VERSION, "warnings": len(warnings)},
+    )  # fmt: skip
 
 
 Step = Callable[[Connection, PipelineDeps, str], None]
-STEPS: dict[str, Step] = {"profile": step_profile}
+STEPS: dict[str, Step] = {"profile": step_profile, "map": step_map}

@@ -133,3 +133,22 @@ def get_profile(conn: Connection, file_id: str) -> dict[str, Any]:
     if body is None:
         raise NotFound(f"profile for file {file_id}")
     return dict(body)
+
+
+def get_mapping(conn: Connection, file_id: str) -> dict[str, Any]:
+    row = (
+        conn.execute(
+            text(
+                "SELECT m.id, m.custodian, m.header_fingerprint, m.version, m.status, m.body, "
+                "m.preview, m.model, m.prompt_version, m.proposed_by, m.approved_by, m.created_at "
+                "FROM source_file f JOIN mapping m ON m.id = f.mapping_id "
+                "WHERE f.id = CAST(:id AS uuid)"
+            ),
+            {"id": file_id},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        raise NotFound(f"mapping for file {file_id}")
+    return dict(row)
