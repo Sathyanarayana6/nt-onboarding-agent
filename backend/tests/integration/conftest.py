@@ -55,8 +55,8 @@ def engine(pg_url: str) -> Iterator[Engine]:
     with eng.begin() as c:
         c.execute(
             text(
-                "TRUNCATE job, outbox, audit_event, approval, row_decision, staged_row, profile, "
-                "source_file, mapping, onboarding_case RESTART IDENTITY CASCADE"
+                "TRUNCATE export, job, outbox, audit_event, approval, row_decision, staged_row, "
+                "profile, source_file, mapping, onboarding_case RESTART IDENTITY CASCADE"
             )
         )
     eng.dispose()

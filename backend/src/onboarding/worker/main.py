@@ -49,6 +49,7 @@ def run() -> None:
         ),
         raw_container=s.blob_container_raw,
         llm=build_llm(s),
+        export_container=s.blob_container_exports,
     )
     engine = get_engine()
     stopping = False

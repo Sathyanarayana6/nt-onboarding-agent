@@ -14,7 +14,8 @@ export function CaseView({ session, caseId, go }: { session: Session; caseId: st
   const fileInput = useRef<HTMLInputElement>(null)
   const role = session.role
 
-  const working = c?.files.some((f) => BUSY.has(f.status)) ?? false
+  // Poll while the worker has something to do: a file in flight, or an approved case exporting.
+  const working = (c?.files.some((f) => BUSY.has(f.status)) || c?.status === 'APPROVED') ?? false
   useEffect(() => {
     if (!working) return
     const t = setInterval(() => void reload(), 2000)
@@ -89,6 +90,11 @@ export function CaseView({ session, caseId, go }: { session: Session; caseId: st
                   <td>
                     <Status value={f.status} />
                     {BUSY.has(f.status) && <span className="muted"> working…</span>}
+                    {f.mapping_reused && (
+                      <div className="small muted" title="An approved mapping for this file layout already existed">
+                        Reused approved mapping v{f.mapping_version}, no model call
+                      </div>
+                    )}
                   </td>
                   <td>
                     {f.rows ? (
@@ -115,6 +121,16 @@ export function CaseView({ session, caseId, go }: { session: Session; caseId: st
                       <button type="button" onClick={() => go({ name: 'rows', caseId, fileId: f.id })}>
                         Review rows
                       </button>
+                    )}
+                    {f.export_sha256 && (
+                      <>
+                        <button type="button" className="primary" onClick={() => void run(() => api.download(f.id, 'csv'))}>
+                          Download CSV
+                        </button>
+                        <button type="button" onClick={() => void run(() => api.download(f.id, 'manifest'))}>
+                          Manifest
+                        </button>
+                      </>
                     )}
                   </td>
                 </tr>
@@ -160,7 +176,13 @@ export function CaseView({ session, caseId, go }: { session: Session; caseId: st
           </div>
         )}
         {c.status === 'READY_FOR_APPROVAL' && !can.approveGoLive(role) && <p>Waiting for a lead's decision.</p>}
-        {c.status === 'APPROVED' && <p>Approved for go-live. The data can be exported (M6).</p>}
+        {c.status === 'APPROVED' && <p>Approved for go-live. Writing the standard-format export…</p>}
+        {c.status === 'EXPORTED' && (
+          <p>
+            Approved and exported. Each file has a standard-format CSV and a manifest with its row count and SHA-256
+            checksum{c.files[0]?.export_sha256 && <> (first file: <code>{c.files[0].export_sha256.slice(0, 16)}…</code>)</>}.
+          </p>
+        )}
         {c.approvals.length > 0 && (
           <ul className="plain">
             {c.approvals.map((a) => (

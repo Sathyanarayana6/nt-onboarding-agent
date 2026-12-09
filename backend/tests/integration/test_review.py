@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 from typing import Any
 
 import pytest
@@ -311,3 +312,52 @@ def test_warnings_must_be_accepted_before_submit(
                     json={"note": "client confirmed delayed settlement"}, headers=ana)  # fmt: skip
     assert r.status_code == 200 and r.json()["decision"] == "ACCEPTED"
     assert client.post(f"{API}/cases/{case_id}/submit", headers=ana).status_code == 200
+
+
+def test_export_after_go_live_and_mapping_reuse(
+    client: TestClient, engine: Engine, store: MemoryBlobStore
+) -> None:
+    case_id, file_id = setup_case(client, engine, store, "custodian_b_umsaetze.csv")
+    ana = token(client, "ana", "Analyst")
+    lou = token(client, "lou", "Lead")
+    _approve_mapping(client, file_id, ana)
+    drain(engine, store)
+    _clear_errors(client, file_id, ana)
+    # an analyst types a value that would run as a formula in Excel
+    first = rows(client, file_id, ana)[0]
+    r = client.post(
+        f"{API}/rows/{first['id']}/correct",
+        json={"changes": {"account_id": '=HYPERLINK("http://evil")'}},
+        headers=ana,
+    )
+    assert r.json()["flag"] == "OK"
+    assert client.get(f"{API}/files/{file_id}/export", headers=ana).status_code == 404
+    assert client.post(f"{API}/cases/{case_id}/submit", headers=ana).status_code == 200
+    assert client.post(f"{API}/cases/{case_id}/decision", json={"decision": "APPROVED"},
+                       headers=lou).status_code == 200  # fmt: skip
+    drain(engine, store)
+
+    case = client.get(f"{API}/cases/{case_id}", headers=ana).json()
+    assert case["status"] == "EXPORTED" and case["files"][0]["status"] == "EXPORTED"
+    csv_r = client.get(f"{API}/files/{file_id}/export", headers=ana)
+    assert csv_r.status_code == 200 and "attachment" in csv_r.headers["content-disposition"]
+    man = client.get(f"{API}/files/{file_id}/export?part=manifest", headers=ana).json()
+    assert man["row_count"] == 400
+    assert man["sha256"] == hashlib.sha256(csv_r.content).hexdigest()
+    assert man["sha256"] == case["files"][0]["export_sha256"]
+    assert (
+        man["review"]["approved_by"] == "lou" and man["review"]["corrected_rows"] == 13
+    )  # 12 errors + the formula cell
+    lines = csv_r.content.decode("utf-8").splitlines()
+    assert lines[1].startswith("\"'=HYPERLINK(")  # quoted and escaped, inert in Excel
+    actions = [e["action"] for e in client.get(f"{API}/audit?case_id={case_id}",
+                                                 headers=lou).json()["events"]]  # fmt: skip
+    assert actions[-5:] == ["CASE_APPROVED", "EXPORT_COMPLETED", "CASE_EXPORTED",
+                            "EXPORT_DOWNLOADED", "EXPORT_DOWNLOADED"]  # fmt: skip
+
+    # same custodian layout, new client: the approved mapping is reused (no LLM call)
+    spy = FakeLLM()
+    case2, file2 = setup_case(client, engine, store, "custodian_b_umsaetze.csv")
+    drain(engine, store, spy)
+    f2 = client.get(f"{API}/cases/{case2}", headers=ana).json()["files"][0]
+    assert spy.calls == 0 and f2["mapping_reused"] is True and f2["status"] == "IN_REVIEW"

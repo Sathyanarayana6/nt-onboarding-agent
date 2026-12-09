@@ -12,6 +12,10 @@ export type CaseFile = {
   status: string
   row_count: number | null
   mapping_id: string | null
+  mapping_version: number | null
+  mapping_reused: boolean
+  export_sha256: string | null
+  export_rows: number | null
   rows: FileRows | null
 }
 export type Approval = { approver: string; decision: string; comment: string; at: string }
@@ -142,6 +146,21 @@ export const api = {
   submit: (caseId: string) => call<{ status: string }>('POST', `/cases/${caseId}/submit`),
   decide: (caseId: string, decision: 'APPROVED' | 'REJECTED', comment: string) =>
     call<{ status: string }>('POST', `/cases/${caseId}/decision`, { decision, comment }),
+  /** Fetch an export with the auth header, then hand it to the browser as a download. */
+  download: async (fileId: string, part: 'csv' | 'manifest') => {
+    const s = loadSession()
+    const r = await fetch(`/api/v1/files/${fileId}/export?part=${part}`, {
+      headers: s ? { Authorization: `Bearer ${s.token}` } : {},
+    })
+    if (!r.ok) throw new ApiError(r.status, `download failed: HTTP ${r.status}`)
+    const name = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') ?? '')?.[1] ?? `export.${part}`
+    const url = URL.createObjectURL(await r.blob())
+    const a = document.createElement('a')
+    a.href = url
+    a.download = name
+    a.click()
+    URL.revokeObjectURL(url)
+  },
   audit: (caseId: string) =>
     call<{ events: AuditEvent[]; chain_broken_at: number | null }>('GET', `/audit?case_id=${caseId}`),
 }

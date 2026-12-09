@@ -7,7 +7,7 @@ from typing import Any, Literal
 from psycopg.types.json import Jsonb
 from sqlalchemy import Connection, text
 
-from onboarding.adapters import audit_repo
+from onboarding.adapters import audit_repo, queue_pg
 from onboarding.domain.mapping.target import load_target
 from onboarding.domain.review.rules import (
     FileProgress,
@@ -207,4 +207,7 @@ def decide(
     )
     audit_repo.append(conn, actor, f"CASE_{decision}", "case", case_id,
                       {"case_id": case_id, "comment": comment[:200]})  # fmt: skip
+    if decision == "APPROVED":
+        for fp in progress(conn, case_id):
+            queue_pg.enqueue(conn, fp.file_id, "export")
     return {"case_id": case_id, "status": new_status}

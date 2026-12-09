@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import Connection
 
@@ -242,6 +242,26 @@ def list_rows(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[dict[str, Any]]:
     return staging_repo.list_rows(conn, file_id, flag, limit, offset)
+
+
+@router.get("/files/{file_id}/export")
+def download_export(
+    file_id: str,
+    conn: Conn,
+    store: Annotated[BlobStore, Depends(blobs)],
+    user: Annotated[User, Depends(require(Perm.READ))],
+    part: Literal["csv", "manifest"] = "csv",
+) -> Response:
+    try:
+        data, name = cases.get_export(
+            conn, store, get_settings().blob_container_exports, file_id, part, user.id
+        )
+    except cases.NotFound as e:
+        raise HTTPException(404, str(e)) from e
+    media = "application/json" if part == "manifest" else "text/csv; charset=utf-8"
+    safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in name)
+    return Response(data, media_type=media,
+                    headers={"Content-Disposition": f'attachment; filename="{safe}"'})  # fmt: skip
 
 
 @router.get("/audit")

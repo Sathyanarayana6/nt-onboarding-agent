@@ -49,8 +49,15 @@ def get_case(conn: Connection, case_id: str) -> dict[str, Any]:
     files = (
         conn.execute(
             text(
-                "SELECT id, filename, kind, size_bytes, row_count, status, mapping_id, created_at "
-                "FROM source_file WHERE case_id = CAST(:id AS uuid) ORDER BY created_at"
+                "SELECT f.id, f.filename, f.kind, f.size_bytes, f.row_count, f.status, "
+                "f.mapping_id, f.created_at, m.version AS mapping_version, "
+                "EXISTS (SELECT 1 FROM audit_event a WHERE a.entity = 'file' "
+                "  AND a.entity_id = f.id::text AND a.action = 'MAPPING_REUSED') "
+                "AS mapping_reused, "
+                "e.sha256 AS export_sha256, e.row_count AS export_rows "
+                "FROM source_file f LEFT JOIN mapping m ON m.id = f.mapping_id "
+                "LEFT JOIN export e ON e.file_id = f.id "
+                "WHERE f.case_id = CAST(:id AS uuid) ORDER BY f.created_at"
             ),
             {"id": case_id},
         )
@@ -186,3 +193,23 @@ def get_mapping(conn: Connection, file_id: str) -> dict[str, Any]:
     if row is None:
         raise NotFound(f"mapping for file {file_id}")
     return dict(row)
+
+
+def get_export(conn: Connection, blobs: BlobStore, container: str, file_id: str,
+               part: str, actor: str) -> tuple[bytes, str]:  # fmt: skip
+    """Return (bytes, download name) for a file's export CSV or manifest. Downloads are audited."""
+    e = conn.execute(
+        text(
+            "SELECT e.blob_name, e.manifest_blob, e.case_id, f.filename FROM export e "
+            "JOIN source_file f ON f.id = e.file_id WHERE e.file_id = CAST(:id AS uuid)"
+        ),
+        {"id": file_id},
+    ).first()
+    if e is None:
+        raise NotFound(f"export for file {file_id}")
+    audit_repo.append(conn, actor, "EXPORT_DOWNLOADED", "file", file_id,
+                      {"case_id": str(e.case_id), "part": part})  # fmt: skip
+    stem = e.filename.rsplit(".", 1)[0]
+    if part == "manifest":
+        return blobs.get(container, e.manifest_blob), f"{stem}.standard.manifest.json"
+    return blobs.get(container, e.blob_name), f"{stem}.standard.csv"

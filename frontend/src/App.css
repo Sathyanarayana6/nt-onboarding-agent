@@ -35,7 +35,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .sticky { position: sticky; bottom: 0; background: var(--bg); padding: 12px 0; }
 .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
   background: #eef1f4; color: var(--ink); white-space: nowrap; }
-.s-approved, .s-in_review, .s-ok { background: #dafbe1; color: var(--ok); }
+.s-approved, .s-in_review, .s-ok, .s-exported { background: #dafbe1; color: var(--ok); }
 .s-mapping_proposed, .s-ready_for_approval, .s-proposed { background: #fff8c5; color: var(--warn); }
 .s-needs_manual_mapping, .s-rejected, .s-no_mapping { background: #ffebe9; color: var(--err); }
 .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; background: #eef1f4; color: var(--muted); }
