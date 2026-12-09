@@ -9,12 +9,12 @@ design (that is [08-deployment-architecture.md](architecture/08-deployment-archi
 | Piece | Azure service | Demo setting | Why |
 |---|---|---|---|
 | Images | Azure Container Registry | Basic | Holds the api/worker and web images |
-| API + worker | Azure Container Apps (Consumption) | api min 0 to max 1, worker min 0 to max 1 | Scales to zero when idle; same images as Compose |
+| API + worker | Azure Container Apps (Consumption) | api min 0 to max 1; worker exactly 1 | api scales to zero when idle; the worker polls the Postgres queue, so it cannot wake from zero on an event and stays at 1 |
 | Web | Container App (nginx image) or Static Web Apps Free | 1 replica / free tier | The SPA is static files |
 | Database | Azure Database for PostgreSQL Flexible Server | Burstable B1ms, 32 GB, no HA | Smallest SKU that runs the queue and audit chain |
 | Files | Storage account, Blob | LRS, Hot, containers `raw` and `exports` | Replaces Azurite; same connection-string port |
 | Secrets | Key Vault | Standard | Database URL, storage string, Anthropic key |
-| Logs | Log Analytics | Pay as you go, 1-day retention cap | Container Apps needs a workspace |
+| Logs | Log Analytics | Pay as you go, low daily ingestion cap | Container Apps needs a workspace |
 | LLM | Fake by default | `ONB_LLM_PROVIDER=fake` | No model spend unless switched on |
 
 Auth stays the dev token stub (`ONB_AUTH_MODE=dev_stub`), so the demo must not hold real data and

@@ -9,7 +9,7 @@ the model. *Given up:* files whose meaning is not column-shaped (free-text memos
 reading row by row) are out of scope; they would go to a separate, reviewed extraction step.
 
 **2. Measure with F1 per field, not one average.**
-A mapping that gets 15 of 16 fields right still corrupts a whole column, so the gate is the
+A mapping that gets 12 of 13 fields right still corrupts a whole column, so the gate is the
 *worst* field's F1 (target 0.95), plus "each planted error caught by the rule meant for it" and a
 2% false-alarm cap. A run with several repetitions gates on the worst run. *Lesson from real
 runs:* the model once mapped currency with a lookup `{USX: USD}`, silently correcting bad data

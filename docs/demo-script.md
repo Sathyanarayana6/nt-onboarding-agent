@@ -4,6 +4,10 @@ Runs on a laptop with the fake LLM, so no API key and no cost. Start state: the 
 (`docker compose up --build -d`) and the synthetic files exist
 (`cd backend && uv run python ../data/synthetic/generate.py`). Open http://localhost:5173.
 
+Start from an empty database (`docker compose down -v` removes the local demo data, then
+`docker compose up -d`). Otherwise a custodian layout approved in an earlier run is reused and
+the upload skips the mapping step.
+
 Users are dev stubs: type any name and pick a role. The demo uses four people so the
 maker-checker rules are visible: **olivia** (ClientOps), **ana** and **ben** (Analysts),
 **lou** (Lead).
@@ -36,11 +40,16 @@ risk team could sign it off."
 ## 2:15 to 3:30 — exceptions (ana)
 
 1. Back as ana, the case shows `12 errors open`. Open **Review rows**.
-2. Filter ERROR. Reasons are specific: bad security check digit, unknown currency `USX`, amounts
-   that do not reconcile, duplicate reference.
+2. Filter ERROR. Reasons are specific: a security ID whose check digit is wrong, unknown currency
+   `USX`, a settlement date before the trade date. (Other rules, such as amounts that do not
+   reconcile and duplicate references, exist but have no planted case in file B.)
+
+   ![Exception review grid](img/exception-review.jpg)
 3. Double-click a currency cell, change `USX` to `USD`: the row is re-validated by the same rules
    and turns OK. Every change is stored with before and after values.
-4. A WARN row (long settlement) cannot be fixed, only accepted with a note.
+4. Explain the WARN path: a warning (for example a settlement more than 10 days after trade) can
+   be corrected or accepted with a note; an ERROR row can only be corrected. The stock files have
+   no WARN rows, so this is covered by tests, not shown live.
 5. Try **Submit for approval** with errors open: refused with the count.
 
 (To save time in a live demo, fix the remaining rows before the call or with the API; say so.)
@@ -56,8 +65,9 @@ risk team could sign it off."
 
 ## 4:15 to 4:45 — reuse and audit
 
-1. New case, upload the same custodian layout again: "Reused approved mapping v1, no model
-   call". The second client from a custodian costs nothing in tokens and needs no mapping review.
+1. New case, upload the same custodian layout again: "Reused approved mapping v2, no model
+   call" (v2 here, the version ben approved after ana's edit). The second client from a custodian
+   costs nothing in tokens and needs no mapping review.
 2. Scroll the **Audit timeline**: every step, actor and count, with "hash chain intact" (each event
    includes the hash of the previous one, so an edited row in the table breaks the chain).
 
