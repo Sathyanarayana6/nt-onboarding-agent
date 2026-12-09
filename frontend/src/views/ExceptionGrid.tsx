@@ -35,15 +35,26 @@ export function ExceptionGrid({
   const [notice, setNotice] = useState<string | null>(null)
   const editable = can.correctRows(session.role)
 
-  const load = useCallback(async () => {
-    const [t, all] = await Promise.all([api.target(), api.allRows(fileId)])
+  // Fetch is pure; state is set only in the promise callback, never synchronously in the effect.
+  const fetchData = useCallback(() => Promise.all([api.target(), api.allRows(fileId)]), [fileId])
+  const apply = ([t, all]: Awaited<ReturnType<typeof fetchData>>) => {
     setFields(t.fields.map((f) => f.name))
     setRows(all.map(flatten))
-  }, [fileId])
+  }
+  const load = () => fetchData().then(apply)
 
   useEffect(() => {
-    load().catch((e: Error) => setError(e.message))
-  }, [load])
+    let alive = true
+    fetchData().then(
+      (d) => {
+        if (alive) apply(d)
+      },
+      (e: Error) => setError(e.message),
+    )
+    return () => {
+      alive = false
+    }
+  }, [fetchData])
 
   const visible = useMemo(
     () =>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { View } from '../App'
 import { api, ApiError, can, type FieldSpec, type Mapping, type Session, type TargetField } from '../api'
 import { Back, ErrorNote, Status } from './common'
@@ -39,16 +39,21 @@ export function MappingReview({
   const [busy, setBusy] = useState(false)
   const editable = can.editMapping(session.role)
 
-  const load = async () => {
+  // Fetch is pure; state is set only after it resolves, never synchronously in the effect.
+  const fetchData = useCallback(async () => {
     const [t, p] = await Promise.all([api.target(), api.profile(fileId)])
-    setTarget(t.fields)
-    setColumns(p.columns.map((c) => c.name))
     let m: Mapping | null = null
     try {
       m = await api.mapping(fileId)
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 404)) throw e
     }
+    return { t, p, m }
+  }, [fileId])
+
+  const apply = ({ t, p, m }: Awaited<ReturnType<typeof fetchData>>) => {
+    setTarget(t.fields)
+    setColumns(p.columns.map((c) => c.name))
     setMapping(m)
     const d: Draft = {}
     for (const f of t.fields) {
@@ -62,10 +67,20 @@ export function MappingReview({
     setDraft(d)
   }
 
+  const load = () => fetchData().then(apply)
+
   useEffect(() => {
-    load().catch((e: Error) => setError(e.message))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fileId])
+    let alive = true
+    fetchData().then(
+      (d) => {
+        if (alive) apply(d)
+      },
+      (e: Error) => setError(e.message),
+    )
+    return () => {
+      alive = false
+    }
+  }, [fetchData])
 
   const save = async () => {
     if (!draft) return
