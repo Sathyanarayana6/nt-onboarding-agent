@@ -2,23 +2,43 @@
 
 A portfolio project modelled on Northern Trust's AI client-onboarding agent (announced with Microsoft, November 2026). Clients joining from another custodian bring years of transaction history in that custodian's own format. This project profiles each file, has an LLM (Claude) **propose** a mapping to a standard schema from masked samples, an analyst approves it, and the mapping is then applied **deterministically** to every row. Rows are validated and scored, exceptions go to an analyst, a different person (a lead) approves go-live, and every step is written to an audit log.
 
+![Case page after go-live: files exported with checksum, approvals and audit timeline](docs/img/case-exported.jpg)
+
 - Architecture: [docs/architecture/README.md](docs/architecture/README.md)
 - Build plan: [docs/mvp-plan.md](docs/mvp-plan.md)
+- 5-minute demo: [docs/demo-script.md](docs/demo-script.md)
+- Design trade-offs: [docs/design-tradeoffs.md](docs/design-tradeoffs.md)
+- Azure demo deploy plan (not deployed): [docs/azure-deploy-plan.md](docs/azure-deploy-plan.md)
 
 ## Quick start (local)
 
-Requires Docker Desktop, [uv](https://docs.astral.sh/uv/) and Node 24.
+Requires Docker Desktop and [uv](https://docs.astral.sh/uv/). Node 24 only for frontend work outside Docker.
 
 ```bash
-cp .env.example .env          # LLM runs in "fake" mode by default: no API key needed
-docker compose up --build     # web on http://localhost:5173, API on http://localhost:8000
+cp .env.example .env                                            # fake LLM by default: no API key, no cost
+docker compose up --build -d                                    # web http://localhost:5173, API http://localhost:8000/docs
+cd backend && uv run python ../data/synthetic/generate.py       # synthetic custodian files in data/synthetic/out/
 ```
+
+Then follow [the demo script](docs/demo-script.md): sign in with any name and a role, create a case, upload a file from `data/synthetic/out/`.
+
+## What it does
+
+1. **Intake:** upload CSV or Excel; stored with its SHA-256; profiled (types, formats, statistics).
+2. **Mapping:** a new file layout gets a mapping proposal from Claude, built from masked samples only. A known layout reuses the approved mapping with no model call.
+3. **Mapping approval:** an analyst reviews it with a preview, can edit it (saved as a new version), and someone other than the proposer approves.
+4. **Transform and validate:** deterministic code transforms every row; rules check identifiers (CUSIP/ISIN check digits), ISO 4217 currency, dates, amounts that reconcile, duplicates. Each row is OK, WARN or ERROR with reasons.
+5. **Exception review:** errors are fixed in a grid and re-validated; warnings are accepted with a note. Every decision is kept with before and after values.
+6. **Go-live:** the analyst submits (only with nothing open); a lead who did not work on the case approves or sends it back with a comment. The case is frozen once submitted.
+7. **Export:** a standard-format CSV plus a manifest (row count, SHA-256, source hash, mapping version, approvers), with spreadsheet formula injection escaped.
+8. **Audit:** every step is an event in a hash-chained log, checked on the case page.
 
 Develop without containers for the app itself:
 
 ```bash
 docker compose up -d postgres azurite
 cd backend && uv run alembic upgrade head && uv run onboarding-api
+cd backend && uv run onboarding-worker
 cd frontend && npm run dev
 ```
 
