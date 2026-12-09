@@ -7,7 +7,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_prefix="ONB_", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=("../.env", ".env"), env_prefix="ONB_", extra="ignore"
+    )
 
     env: Literal["dev", "test", "prod"] = "dev"
     database_url: str = "postgresql+psycopg://onboarding:onboarding@localhost:5432/onboarding"

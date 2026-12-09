@@ -171,3 +171,32 @@ def test_eval_catches_a_wrong_mapping() -> None:
     assert r.fields["trade_date"].f1 < 0.1 and r.micro_f1 < ev.TARGET_F1
     assert not r.passed()
     assert r.flags["ERROR"] > 300  # settle-before-trade fires on nearly every row
+
+
+@needs_data
+def test_eval_fails_when_one_field_is_partly_wrong() -> None:
+    """A lookup that sends SELL to BUY breaks about a third of one field: still a failure."""
+    ev = _load_eval()
+    replies: dict[str, Any] = json.loads(DEFAULT_RESPONSES.read_text(encoding="utf-8"))
+    for reply in replies.values():
+        for f in reply["fields"]:
+            if f["target"] == "txn_type":
+                for pair in f["ops"][0]["table"]:
+                    if pair["to"] == "SELL":
+                        pair["to"] = "BUY"
+    r = ev.evaluate("custodian_a", FakeLLM(responses=replies), OUT)
+    assert r.micro_f1 >= ev.TARGET_F1  # the average alone would have passed
+    assert r.fields["txn_type"].f1 < ev.TARGET_F1 and not r.passed()
+
+
+@needs_data
+def test_errors_flagged_for_the_wrong_reason_are_not_caught() -> None:
+    ev = _load_eval()
+    replies: dict[str, Any] = json.loads(DEFAULT_RESPONSES.read_text(encoding="utf-8"))
+    for reply in replies.values():
+        for f in reply["fields"]:
+            if f["target"] == "currency":  # USX now fails in the lookup, not the currency rule
+                f["ops"] = [{"op": "lookup", "table": [{"from": "USD", "to": "USD"}]}]
+    r = ev.evaluate("custodian_a", FakeLLM(responses=replies), OUT)
+    assert r.flags["ERROR"] == 12  # every planted row is still flagged ...
+    assert r.caught == 9  # ... but the 3 currency rows were flagged by the wrong rule

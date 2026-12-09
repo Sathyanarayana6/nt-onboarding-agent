@@ -41,4 +41,4 @@ uv run python eval/run_eval.py --llm anthropic  # real Claude call (set ONB_ANTH
 uv run python eval/run_eval.py --check          # exits 1 below target; CI runs this
 ```
 
-Targets: field F1 at least 0.95, and at least 95% of planted errors flagged. With the fake LLM the mapping is known to be correct, so that run measures the transform engine and the validation rules only (current result: F1 1.000, 36 of 36 planted errors caught, no false alarms). The `--llm anthropic` run is the one that measures the model.
+Targets: F1 at least 0.95 on every field (not just on average), at least 95% of planted errors flagged by the rule meant for them, and at most 2% of clean rows flagged ERROR. With the fake LLM the mapping is known to be correct, so that run measures the transform engine and the validation rules only (current result: F1 1.000, 36 of 36 planted errors caught, no false alarms). The `--llm anthropic` run is the one that measures the model.

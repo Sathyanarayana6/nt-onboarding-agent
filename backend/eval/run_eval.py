@@ -42,8 +42,16 @@ FILES = {
     "custodian_b": ("custodian_b_umsaetze.csv", "csv"),
     "custodian_c": ("custodian_c_txns.xlsx", "xlsx"),
 }
-TARGET_F1 = 0.95
+TARGET_F1 = 0.95  # every field, not the average: one badly mapped field must fail the gate
 TARGET_ERROR_RECALL = 0.95
+MAX_FALSE_ALARM_RATE = 0.02  # clean rows flagged ERROR, as a share of clean rows
+# A planted error counts as caught only when the rule meant for it fired.
+EXPECTED_RULE = {
+    "bad_check_digit": "security_id",
+    "settle_before_trade": "settlement",
+    "unknown_currency": "currency",
+    "amount_mismatch": "amounts",
+}
 
 
 @dataclass
@@ -73,6 +81,7 @@ class Report:
     mapping_error: str = ""
     fields: dict[str, FieldScore] = field(default_factory=dict)
     flags: dict[str, int] = field(default_factory=dict)
+    rows: int = 0
     planted: int = 0
     caught: int = 0
     missed: list[str] = field(default_factory=list)
@@ -91,8 +100,21 @@ class Report:
     def error_recall(self) -> float:
         return self.caught / self.planted if self.planted else 1.0
 
+    @property
+    def min_f1(self) -> float:
+        return min((s.f1 for s in self.fields.values()), default=0.0) if self.mapping_ok else 0.0
+
+    @property
+    def false_alarm_rate(self) -> float:
+        clean = self.rows - self.planted
+        return len(self.false_alarms) / clean if clean else 0.0
+
     def passed(self) -> bool:
-        return self.micro_f1 >= TARGET_F1 and self.error_recall >= TARGET_ERROR_RECALL
+        return (
+            self.min_f1 >= TARGET_F1
+            and self.error_recall >= TARGET_ERROR_RECALL
+            and self.false_alarm_rate <= MAX_FALSE_ALARM_RATE
+        )
 
 
 def same(a: str | None, b: str | None, kind: str) -> bool:
@@ -148,11 +170,13 @@ def evaluate(custodian: str, llm: LLMPort, data: Path) -> Report:
     }
     r = Report(custodian, mapping_ok=True, fields=score_fields(rows, expected, target))
     r.flags = counts(rows)
+    r.rows = len(rows)
     r.planted = len(planted)
     for row, exp in zip(rows, expected, strict=True):
         ref = exp["external_ref"]
         if ref in planted:
-            if row.flag == "ERROR":
+            rule = EXPECTED_RULE[planted[ref]]
+            if row.flag == "ERROR" and any(x.startswith(f"{rule}: ") for x in row.reasons):
                 r.caught += 1
             else:
                 r.missed.append(f"{ref} ({planted[ref]})")
@@ -173,7 +197,8 @@ def build_llm(name: str) -> LLMPort:
 def print_report(reports: list[Report], llm: LLMPort) -> None:
     print(f"Eval on golden set  (llm: {llm.model})")
     print(
-        f"Targets: field F1 >= {TARGET_F1:.2f}, planted errors caught >= {TARGET_ERROR_RECALL:.0%}"
+        f"Targets: every field F1 >= {TARGET_F1:.2f}, planted errors caught by the right rule "
+        f">= {TARGET_ERROR_RECALL:.0%}, false alarms <= {MAX_FALSE_ALARM_RATE:.0%} of clean rows"
     )
     for r in reports:
         print(f"\n== {r.custodian} ==")
@@ -183,12 +208,15 @@ def print_report(reports: list[Report], llm: LLMPort) -> None:
         print(f"  {'field':<18}{'precision':>10}{'recall':>8}{'F1':>7}")
         for name, s in r.fields.items():
             print(f"  {name:<18}{s.precision:>10.3f}{s.recall:>8.3f}{s.f1:>7.3f}")
-        print(f"  micro F1          {r.micro_f1:.3f}")
+        print(f"  lowest field F1   {r.min_f1:.3f}   (micro F1 {r.micro_f1:.3f})")
         print(f"  flags             {r.flags}")
         print(f"  planted errors    {r.caught}/{r.planted} caught ({r.error_recall:.0%})")
         for m in r.missed:
             print(f"    missed: {m}")
-        print(f"  false alarms      {len(r.false_alarms)} clean rows flagged ERROR")
+        print(
+            f"  false alarms      {len(r.false_alarms)} clean rows flagged ERROR "
+            f"({r.false_alarm_rate:.1%})"
+        )
         for fa in r.false_alarms[:5]:
             print(f"    {fa}")
     verdict = "PASS" if all(r.passed() for r in reports) else "FAIL"
@@ -210,7 +238,8 @@ def main(argv: list[str] | None = None) -> int:
     print_report(reports, llm)
     if args.json:
         out = [
-            {**asdict(r), "micro_f1": r.micro_f1, "error_recall": r.error_recall,
+            {**asdict(r), "micro_f1": r.micro_f1, "min_f1": r.min_f1,
+             "error_recall": r.error_recall, "false_alarm_rate": r.false_alarm_rate,
              "passed": r.passed(), "fields": {k: {"precision": s.precision, "recall": s.recall,
              "f1": s.f1} for k, s in r.fields.items()}}
             for r in reports
