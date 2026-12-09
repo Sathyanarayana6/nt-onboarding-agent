@@ -24,9 +24,8 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
-from openpyxl import Workbook
-
 from onboarding.domain.validation.identifiers import cusip_check_digit, cusip_to_us_isin
+from openpyxl import Workbook
 
 SEED = 20261208
 ROWS_PER_CUSTODIAN = 400
@@ -291,7 +290,7 @@ def write_expected(txns: list[Txn], path: Path) -> None:
 
 
 def main() -> None:
-    rng = random.Random(SEED)
+    rng = random.Random(SEED)  # noqa: S311 - synthetic test data, not security
     GOLDEN.mkdir(parents=True, exist_ok=True)
     specs = [
         ("custodian_a", "A", "ISIN", "USD", "custodian_a_transactions.csv"),

@@ -1,0 +1,135 @@
+"""Application service: onboarding cases and file intake."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import Connection, text
+
+from onboarding.adapters import audit_repo, queue_pg
+from onboarding.domain.ingestion.sniff import sniff
+from onboarding.ports.blob import BlobStore
+
+
+class NotFound(LookupError):
+    pass
+
+
+class Conflict(ValueError):
+    pass
+
+
+def create_case(conn: Connection, actor: str, client_ref: str, prior_custodian: str) -> str:
+    case_id = str(
+        conn.execute(
+            text(
+                "INSERT INTO onboarding_case (client_ref, prior_custodian, created_by) "
+                "VALUES (:c, :p, :u) RETURNING id"
+            ),
+            {"c": client_ref, "p": prior_custodian, "u": actor},
+        ).scalar_one()
+    )
+    audit_repo.append(
+        conn, actor, "CASE_CREATED", "case", case_id,
+        {"case_id": case_id, "client_ref": client_ref, "prior_custodian": prior_custodian},
+    )  # fmt: skip
+    return case_id
+
+
+def get_case(conn: Connection, case_id: str) -> dict[str, Any]:
+    row = (
+        conn.execute(
+            text("SELECT * FROM onboarding_case WHERE id = CAST(:id AS uuid)"), {"id": case_id}
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        raise NotFound(f"case {case_id}")
+    files = (
+        conn.execute(
+            text(
+                "SELECT id, filename, kind, size_bytes, row_count, status, mapping_id, created_at "
+                "FROM source_file WHERE case_id = CAST(:id AS uuid) ORDER BY created_at"
+            ),
+            {"id": case_id},
+        )
+        .mappings()
+        .all()
+    )
+    return {**dict(row), "files": [dict(f) for f in files]}
+
+
+def list_cases(conn: Connection) -> list[dict[str, Any]]:
+    rows = (
+        conn.execute(
+            text(
+                "SELECT c.*, count(f.id) AS file_count FROM onboarding_case c "
+                "LEFT JOIN source_file f ON f.case_id = c.id "
+                "GROUP BY c.id ORDER BY c.created_at DESC"
+            )
+        )
+        .mappings()
+        .all()
+    )
+    return [dict(r) for r in rows]
+
+
+def add_file(
+    conn: Connection,
+    blobs: BlobStore,
+    container: str,
+    actor: str,
+    case_id: str,
+    filename: str,
+    data: bytes,
+    max_bytes: int,
+) -> dict[str, str]:
+    get_case(conn, case_id)  # 404 if missing
+    s = sniff(data, max_bytes)
+    dup = conn.execute(
+        text("SELECT id FROM source_file WHERE case_id = CAST(:c AS uuid) AND sha256 = :h"),
+        {"c": case_id, "h": s.sha256},
+    ).scalar()
+    if dup:
+        raise Conflict(f"same file already uploaded to this case (file {dup})")
+    blob_name = f"{s.sha256}.{s.kind}"
+    blobs.put(container, blob_name, data)  # content-addressed: safe to write before the row
+    file_id = str(
+        conn.execute(
+            text(
+                "INSERT INTO source_file (case_id, filename, kind, blob_name, sha256, size_bytes) "
+                "VALUES (CAST(:c AS uuid), :fn, :k, :b, :h, :n) RETURNING id"
+            ),
+            {"c": case_id, "fn": filename[:255], "k": s.kind, "b": blob_name, "h": s.sha256,
+             "n": s.size_bytes},
+        ).scalar_one()
+    )  # fmt: skip
+    queue_pg.enqueue(conn, file_id, "profile")
+    audit_repo.append(
+        conn, actor, "FILE_RECEIVED", "file", file_id,
+        {"case_id": case_id, "filename": filename, "sha256": s.sha256, "kind": s.kind},
+    )  # fmt: skip
+    return {"file_id": file_id, "kind": s.kind, "sha256": s.sha256}
+
+
+def get_file(conn: Connection, file_id: str) -> dict[str, Any]:
+    row = (
+        conn.execute(
+            text("SELECT * FROM source_file WHERE id = CAST(:id AS uuid)"), {"id": file_id}
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        raise NotFound(f"file {file_id}")
+    return dict(row)
+
+
+def get_profile(conn: Connection, file_id: str) -> dict[str, Any]:
+    body = conn.execute(
+        text("SELECT body FROM profile WHERE file_id = CAST(:id AS uuid)"), {"id": file_id}
+    ).scalar()
+    if body is None:
+        raise NotFound(f"profile for file {file_id}")
+    return dict(body)
