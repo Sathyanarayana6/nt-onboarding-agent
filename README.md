@@ -42,3 +42,12 @@ uv run python eval/run_eval.py --check          # exits 1 below target; CI runs 
 ```
 
 Targets: F1 at least 0.95 on every field (not just on average), at least 95% of planted errors flagged by the rule meant for them, and at most 2% of clean rows flagged ERROR. With the fake LLM the mapping is known to be correct, so that run measures the transform engine and the validation rules only (current result: F1 1.000, 36 of 36 planted errors caught, no false alarms). The `--llm anthropic` run is the one that measures the model.
+
+### Real model results (claude-sonnet-5-5, 2026-12-08)
+
+| Prompt | Runs | Result |
+|---|---|---|
+| map-v1 | 2 | 1 of 2 passed. In the failing run the model mapped currency with a lookup `{USX: USD}`, silently correcting a planted bad value, so 3 errors were missed. In the passing run it lowered confidence on currency, which then flagged every row WARN. |
+| map-v2 | 3 | 3 of 3 passed: every field F1 1.000, 36 of 36 planted errors caught by the right rule in each run, no false alarms, no WARN rows. |
+
+The fix was not only the prompt: `normalize` now rejects a lookup on any field without a fixed list of values, so a data-correcting mapping cannot be approved whatever the model returns. Three runs on three synthetic files is a small sample; real custodian files would need a larger golden set.
