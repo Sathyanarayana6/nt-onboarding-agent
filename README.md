@@ -1,5 +1,7 @@
 # nt-onboarding-agent
 
+> Independent portfolio project. Not affiliated with, endorsed by or built with Northern Trust; all data is synthetic.
+
 A portfolio project modelled on Northern Trust's AI client-onboarding agent (announced with Microsoft, November 2026). Clients joining from another custodian bring years of transaction history in that custodian's own format. This project profiles each file, has an LLM (Claude) **propose** a mapping to a standard schema from masked samples, an analyst approves it, and the mapping is then applied **deterministically** to every row. Rows are validated and scored, exceptions go to an analyst, a different person (a lead) approves go-live, and every step is written to an audit log.
 
 ![Case page after go-live: files exported with checksum, approvals and audit timeline](docs/img/case-exported.jpg)
